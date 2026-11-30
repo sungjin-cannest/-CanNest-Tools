@@ -3367,11 +3367,12 @@ MENU_3 = "📋 IMM서류 정보 정리"
 MENU_4 = "🏷️ CRM 파일명 생성 및 묶기/분할"
 MENU_5 = "📝 질문지 기존 정보 기입"
 MENU_6 = "🔍 서류 정보 일치 확인"
+MENU_7 = "🧮 주정부 이민 점수 계산기"
 
 st.sidebar.title("🦅 CanNest Tool")
 # [수정] 일부 서버 환경에서 라디오 버튼 부품(Radio.js)을 불러오지 못해 메뉴가 안 보이는 문제가 있어
 # 일반 버튼으로 메뉴를 구성 (선택된 메뉴는 진한 색으로 표시)
-ALL_MENUS = [MENU_1, MENU_2, MENU_3, MENU_4, MENU_5, MENU_6]
+ALL_MENUS = [MENU_1, MENU_2, MENU_3, MENU_4, MENU_5, MENU_6, MENU_7]
 st.session_state.setdefault("app_mode", MENU_1)
 st.sidebar.caption("원하시는 업무 도구를 선택하세요")
 for _m in ALL_MENUS:
@@ -4779,3 +4780,545 @@ elif app_mode == MENU_6:
         st.session_state.xc_result = None
         st.session_state.xc_uploader_key = str(uuid.uuid4())
         st.rerun()
+
+# ------------------------------------------
+# 메뉴 7: 주정부 이민(PNP) 점수 계산기
+# ------------------------------------------
+# BC/AB/SK/ON/MB/RCIP 등 주별 배점표로 예상 점수를 계산하는 화면 (AI 호출 없음, 브라우저 안에서만 계산)
+elif app_mode == MENU_7:
+    import streamlit.components.v1 as components
+    st.title(MENU_7)
+    st.caption("주를 고르고 항목을 채우면 공식 배점표 기준 예상 점수가 바로 계산됩니다. 각 탭 아래에서 공식 선발 결과 페이지로 이동할 수 있습니다.")
+    PNP_CALC_HTML = r'''<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>캐나다 주정부 이민 점수 계산기</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: 공문서처럼 정확하고 차분한 상담용 도구, 군더더기 없는 실무 톤
+   IDEA: 주정부 이민 신청서의 '평가표(assessment grid)' — 항목을 채우면 오른쪽 채점란이 바로 합산됨
+   PICTURE: 계산기 자체. 오른쪽에 크게 뜨는 총점 + 기준점 눈금 + 항목별 막대
+   COLOUR and TYPE: 흰 종이 + 캐나다 레드 헤더 띠 + 짙은 잉크, IBM Plex Sans KR
+   LAYOUT: 레드 띠(제목+주 선택) → 좌측 입력 / 우측 고정 채점표, 600px 이하에선 세로 + 하단 점수 바 */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#121316);--ink:light-dark(#17181c,#ecebe8);--mut:light-dark(#5b5f6b,#a3a6ae);
+--line:light-dark(#e4e2de,#2c2e33);--soft:light-dark(#f5f4f2,#1b1c20);--red:light-dark(#c8102e,#ff5d6a);
+--band:#b50d27;--ok:light-dark(#11734b,#4fd39a);--warn:light-dark(#9a5b00,#f2b54a);--card:light-dark(#ffffff,#18191d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "IBM Plex Sans KR","Apple SD Gothic Neo","Noto Sans KR",system-ui,sans-serif;overflow-x:clip}
+header{background:var(--band);color:#fff;padding:clamp(24px,4vw,44px) max(5vw,16px) 0}
+.hwrap,.main{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(28px,4.4vw,44px);line-height:1.1;margin:0 0 8px;font-weight:700;text-wrap:balance;letter-spacing:-.01em}
+.lede{margin:0 0 22px;max-width:62ch;opacity:.92;font-size:16px}
+.tabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:0;scrollbar-width:thin}
+.tabs button{flex:none;font:inherit;font-size:15px;border:0;cursor:pointer;padding:10px 14px 12px;border-radius:10px 10px 0 0;background:rgba(255,255,255,.12);color:#fff;min-height:44px;display:flex;flex-direction:column;align-items:flex-start;line-height:1.2}
+.tabs button small{font-size:12px;opacity:.8}
+.tabs button:hover{background:rgba(255,255,255,.22)}
+.tabs button[aria-selected=true]{background:var(--bg);color:var(--ink)}
+.tabs button[aria-selected=true] small{color:var(--mut);opacity:1}
+.tabs button.info{background:rgba(0,0,0,.14)}
+.tabs button.info[aria-selected=true]{background:var(--bg)}
+button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid #ffb703;outline-offset:2px}
+.main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,380px);gap:clamp(20px,3vw,40px);padding:clamp(20px,3vw,36px) max(5vw,16px) 96px}
+.phead h2{font-size:24px;line-height:1.2;margin:0 0 4px}
+.phead p{margin:0 0 6px;color:var(--mut);font-size:15px}
+.meta{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--mut);margin:6px 0 4px}
+.grp{margin-top:26px;border-top:2px solid var(--ink);padding-top:12px}
+.grp h3{margin:0 0 10px;font-size:17px;display:flex;justify-content:space-between;gap:10px}
+.grp h3 span{font-weight:500;color:var(--mut);font-size:14px;white-space:nowrap}
+.fld{display:grid;grid-template-columns:minmax(0,15em) minmax(0,1fr);gap:6px 16px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}
+.fld>label,.fld>.lb{font-size:15px;font-weight:500}
+.fld .h{grid-column:2;font-size:13px;color:var(--mut);margin-top:-2px}
+select,input[type=number]{font:inherit;font-size:16px;width:100%;min-height:44px;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
+select{appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--mut) 50%),linear-gradient(135deg,var(--mut) 50%,transparent 50%);background-position:calc(100% - 18px) 52%,calc(100% - 13px) 52%;background-size:5px 5px;background-repeat:no-repeat;padding-right:34px}
+.numrow{display:flex;gap:10px;align-items:center}.numrow input{max-width:180px}.numrow b{white-space:nowrap;color:var(--red)}
+.chk{display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--line);cursor:pointer;font-size:15px}
+.chk input{width:20px;height:20px;margin:2px 0 0;accent-color:var(--red);flex:none}
+.chk span{flex:1}.chk b{white-space:nowrap;font-weight:600;color:var(--mut)}
+.chk input:checked~b{color:var(--red)}
+[hidden]{display:none!important}
+aside{position:sticky;top:16px;align-self:start}
+.card{border:1px solid var(--line);border-radius:14px;background:var(--card);padding:22px;box-shadow:0 1px 0 var(--line)}
+.card .lab{font-size:14px;color:var(--mut);margin:0}
+.big{display:flex;align-items:baseline;gap:8px;margin:2px 0 12px}
+.big strong{font-size:clamp(56px,7vw,76px);line-height:1;font-weight:700;color:var(--red);font-variant-numeric:tabular-nums;transition:color .2s}
+.big span{font-size:20px;color:var(--mut);white-space:nowrap}
+.meter{position:relative;height:12px;border-radius:6px;background:var(--soft);overflow:visible;margin:0 0 6px}
+.meter i{position:absolute;left:0;top:0;bottom:0;border-radius:6px;background:var(--red);transition:width .35s ease}
+.meter em{position:absolute;top:-5px;bottom:-5px;width:2px;background:var(--ink)}
+.mlab{display:flex;justify-content:space-between;font-size:12px;color:var(--mut);margin-bottom:14px}
+.pill{display:inline-block;font-size:13px;font-weight:600;padding:4px 10px;border-radius:99px;margin-bottom:14px}
+.pill.ok{background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok)}
+.pill.no{background:color-mix(in srgb,var(--warn) 16%,transparent);color:var(--warn)}
+.pill.na{background:var(--soft);color:var(--mut)}
+.rows{display:grid;gap:9px;margin:4px 0 14px}
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;font-size:14px}
+.row b{font-variant-numeric:tabular-nums;white-space:nowrap;font-weight:600;text-align:right}
+.row .bar{grid-column:1/-1;height:5px;border-radius:3px;background:var(--soft);position:relative}
+.row .bar i{position:absolute;left:0;top:0;bottom:0;border-radius:3px;background:var(--ink);opacity:.75;transition:width .35s}
+.row.neg b{color:var(--red)}.row.neg .bar i{background:var(--red)}
+.warn{margin:0 0 12px;padding:10px 12px;border-radius:8px;background:color-mix(in srgb,var(--warn) 13%,transparent);color:var(--ink);font-size:14px}
+.notes{margin:0;padding-left:18px;font-size:13px;color:var(--mut)}.notes li{margin:4px 0}
+.acts{display:flex;gap:8px;margin-top:16px;flex-wrap:wrap}
+.btn{font:inherit;font-size:15px;min-height:44px;padding:8px 16px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+.btn.pri{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.src{margin-top:14px;font-size:13px;color:var(--mut)}.src a{color:var(--ink)}
+.infosec{max-width:70ch}.infosec h3{margin:24px 0 6px;font-size:17px}
+.draw{margin-top:28px;padding:18px 20px;border-radius:12px;background:var(--soft);border-left:4px solid var(--red)}.draw h3{margin:0 0 4px;font-size:17px}.draw p{margin:0 0 12px;font-size:14px;color:var(--mut)}.dl{display:inline-flex;align-items:center;min-height:44px;padding:8px 16px;border-radius:8px;background:var(--ink);color:var(--bg);text-decoration:none;font-weight:600;font-size:15px}.dl:hover{opacity:.88}
+.sub{margin:6px 0 16px;padding:14px 0 0;border-top:1px dashed var(--line)}.subh{display:flex;justify-content:space-between;gap:10px;font-size:15px;font-weight:600;margin-bottom:8px}.subh b{color:var(--red);white-space:nowrap;font-variant-numeric:tabular-nums}.meter.sm{height:8px;margin-bottom:12px}.sub .pill{margin-bottom:10px}
+.disc{max-width:1240px;margin:0 auto;padding:0 max(5vw,16px) 40px;font-size:13px;color:var(--mut)}
+.dock{display:none}
+@media(max-width:900px){.main{grid-template-columns:minmax(0,1fr)}aside{position:static}}
+@media(max-width:600px){.fld{grid-template-columns:minmax(0,1fr)}.fld .h{grid-column:1}
+.dock{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:5;background:var(--band);color:#fff;padding:10px 16px calc(10px + env(safe-area-inset-bottom));justify-content:space-between;align-items:center;border:0;font:inherit;width:100%;cursor:pointer}
+.dock strong{font-size:24px}.dock small{opacity:.85}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header><div class="hwrap">
+<h1>캐나다 주정부 이민(PNP) 점수 계산기</h1>
+<p class="lede">퀘벡을 제외한 모든 주·준주와 연방 RCIP 커뮤니티를 한곳에 모았습니다. 주를 고르고 항목을 채우면 오른쪽 채점표가 공식 배점표에 따라 바로 합산됩니다.</p>
+<nav class="tabs" id="tabs" role="tablist" aria-label="주 선택"></nav>
+</div></header>
+<main class="main" id="main"></main>
+<p class="disc">이 계산기는 각 주정부가 공개한 배점표(2026년 11월 확인)를 바탕으로 한 예상 점수입니다. 실제 점수는 주정부가 서류를 심사한 뒤 확정하며, 배점표와 선발 기준은 예고 없이 바뀔 수 있습니다. 신청 전에는 반드시 공식 가이드를 확인하세요.</p>
+<button class="dock" id="dock" type="button" aria-label="채점표로 이동"><small id="dockName"></small><span><strong id="dockScore">0</strong> <small id="dockMax"></small></span></button>
+<script>
+{
+const S=(v,i)=>v[i]||0;
+const pt=(x,v)=>typeof x==='function'?x(v):x;
+const wageBC=w=>{w=parseFloat(w);if(!(w>=16))return 0;return Math.min(55,Math.floor(w)-15)};
+const wageON=w=>{w=parseFloat(w);if(!(w>0))return 0;return w>=40?15:w>=35?12:w>=30?10:w>=25?8:w>=20?5:0};
+const clb4=(ks,lab)=>ks.map((k,i)=>({id:k,t:'sel',l:['읽기','쓰기','듣기','말하기'][i],o:lab}));
+const mbLang=[[25,'CLB 8 이상'],[22,'CLB 7'],[20,'CLB 6'],[17,'CLB 5'],[12,'CLB 4'],[0,'CLB 3 이하']];
+
+const N0=[0,'우선 직종 목록에 없음'];
+const RC=[
+{n:'노스베이 (North Bay & Area, ON)',short:'North Bay',entry:50,st:'2026 접수 중 (월별 인테이크)',cut:'최근 선발 약 91점',url:'https://nbrcip.ca',grid:'https://nbrcip.ca/wp-content/uploads/North-Bay-Area-RCIP-Community-Scoring-Grid-2026.pdf',
+ sec:[[15,'비즈니스·금융·행정'],[15,'자연·응용과학'],[15,'보건'],[15,'교육·법·사회·정부 서비스'],[15,'판매·서비스'],[15,'트레이드·운송·장비']],
+ occ:[N0,[10,'11100 회계사·감사'],[10,'11102 재무 상담사'],[10,'12200 회계 기술자·부기'],[10,'13110 행정 보조'],[10,'14400 출하·입고 담당'],[10,'21232 소프트웨어 개발자'],[10,'21300 토목 엔지니어'],[10,'21310 전기·전자 엔지니어'],[10,'22220 네트워크·웹 기술자'],[10,'31301 정규 간호사 (RN)'],[10,'32101 실무 간호사 (LPN)'],[10,'33100 치과 보조'],[10,'33102 간호 보조·PSW'],[10,'33103 약국 보조'],[10,'42201 사회·지역 서비스 종사자'],[10,'42202 유아교육 (ECE)'],[10,'44101 재가 돌봄·케어기버'],[10,'64410 경비원 (5% 제한)'],[10,'72100 기계공'],[10,'72106 용접공'],[10,'72200 전기기사'],[10,'72404 항공기 정비사'],[10,'72410 자동차 정비사'],[10,'75110 건설 보조·노무'],[10,'94110 생산 라인 근로자']],
+ note:'패스트푸드·소매(편의점·주유소 포함) 직종은 제외'},
+{n:'서드베리 (Greater Sudbury, ON)',short:'Sudbury',entry:79,st:'2026 접수 마감',cut:'최근 선발 90점 (2026년 8월), 2026 최저 87점',url:'https://investsudbury.ca/why-sudbury/newcomers/rcipfcip/',
+ sec:[[15,'보건'],[15,'천연자원·농업'],[15,'트레이드·운송'],[10,'비즈니스·금융·행정'],[10,'교육·사회·정부 서비스'],[10,'자연·응용과학']],
+ occ:[N0,[12,'42202 등록 유아교육 교사 (RECE)'],[10,'21330 광산 엔지니어'],[10,'22100 화학 기술자'],[10,'22300 토목 기술자'],[10,'22301 기계 기술자'],[10,'22303 건설 견적사'],[10,'22310 전기·전자 기술자'],[10,'31102 가정의'],[10,'31301 정규 간호사 (RN)'],[10,'32101 실무 간호사 (RPN)'],[10,'42201 사회·지역 서비스 종사자'],[10,'42203 장애인 강사'],[10,'72106 용접공'],[10,'72400 밀라이트·산업 정비'],[10,'72401 중장비 정비사'],[10,'72410 자동차 정비사'],[10,'73400 중장비 운전'],[8,'32109 재활 보조'],[8,'70010 건설 관리자'],[8,'72411 차체·도장 기술자'],[5,'75110 건설 보조·노무'],[2,'73300 트럭 운전'],[2,'74203 자동차·트럭 부품 설치'],[2,'95100 금속 가공 노무'],[0,'33100·33101·33102·44101 (0점 직종)']]},
+{n:'팀민스 (Timmins, ON)',short:'Timmins',entry:79,st:'2026 접수 마감',cut:'2026년 7월 30일부터 79점 미만은 풀 미진입',url:'https://timminsedc.com/immigration/',grid:'https://timminsedc.com/wp-content/uploads/2026/06/Community-Scoring-Grid-RCIP-2026-EN-2.pdf',
+ sec:[[15,'트레이드·운송'],[15,'천연자원·농업'],[15,'제조·유틸리티'],[10,'보건'],[10,'교육·사회·정부 서비스']],
+ occ:[N0,[10,'31301 정규 간호사 (RN)'],[10,'32101 실무 간호사 (LPN)'],[10,'72401 중장비 정비사'],[10,'73400 중장비 운전'],[8,'21330 광산 엔지니어'],[8,'32104 수의 기술자'],[8,'42201 사회·지역 서비스 종사자'],[8,'42202 유아교육 (ECE)'],[8,'44101 재가 돌봄·케어기버'],[8,'72100 기계공'],[8,'72200 전기기사'],[8,'72410 자동차 정비사'],[7,'33102 간호 보조·PSW'],[7,'72106 용접공'],[7,'72400 밀라이트·산업 정비'],[5,'12200 회계 기술자 (회계 학위 필요)'],[5,'22101 지질·광물 기술자'],[5,'33101 의료 검사 보조'],[5,'73300 트럭 운전'],[5,'74200 철도 야드·선로 정비'],[5,'74203 자동차·트럭 부품 설치'],[5,'75110 건설 보조·노무'],[5,'84100 지하 광산 지원'],[5,'85103 묘목·온실 노무'],[5,'95103 목재·펄프 가공 노무']]},
+{n:'선더베이 (Thunder Bay, ON)',short:'Thunder Bay',entry:50,st:'2026 접수 마감',cut:'2026년 8월까지 추천자 평균 89.3점 (최고 116점)',url:'https://gotothunderbay.ca/rural-community-immigration-pilot-rcip/',grid:'https://gotothunderbay.ca/wp-content/uploads/2026/03/Scoring-Grid-Thunder-Bay-2026.pdf',
+ sec:[[15,'보건'],[14,'교육·법·사회·정부 서비스'],[13,'트레이드·운송'],[12,'제조·유틸리티'],[11,'판매·서비스'],[10,'비즈니스·금융·행정']],
+ occ:[N0,[10,'11202 광고·마케팅·PR 전문가'],[8,'31301 정규 간호사 (RN)'],[8,'33103 약국 보조'],[8,'42201 사회·지역 서비스 종사자'],[8,'44101 재가 돌봄·케어기버'],[8,'72400 밀라이트·산업 정비'],[8,'72410 자동차 정비사'],[6,'13102 급여 담당'],[6,'13110 행정 보조'],[6,'32101 실무 간호사 (LPN)'],[6,'33100 치과 보조'],[6,'33102 간호 보조·PSW'],[6,'62029 경비 감독'],[6,'63200 요리사 (풀서비스 1명)'],[6,'73201 건물 유지보수'],[6,'73300 트럭 운전 (단거리)'],[4,'14100 일반 사무'],[4,'14400 출하·입고 담당'],[4,'42202 유아교육 (ECE)'],[4,'63202 제빵사'],[4,'64100 소매 판매원 (2026 한도 소진)'],[4,'64314 호텔 프런트'],[4,'64410 경비원'],[4,'75110 건설 보조·노무'],[4,'94120 제재소 기계 운전']]},
+{n:'픽토 카운티 (Pictou County, NS)',short:'Pictou County',entry:50,st:'2026 접수 마감',cut:'월 약 7명 추천',url:'https://pcrcip.ca',grid:'https://pcrcip.ca/wp-content/uploads/Scoring-Grids-for-EDOs-2026_PCP.pdf',
+ sec:[[15,'비즈니스·금융·행정'],[15,'보건'],[15,'교육·법·사회·정부 서비스'],[15,'판매·서비스'],[15,'트레이드·운송'],[15,'제조·유틸리티']],
+ occ:[N0,[10,'21211 데이터 사이언티스트'],[10,'21220 사이버보안 전문가'],[10,'21301 기계 엔지니어'],[10,'31120 약사'],[5,'22212 제도 기술자'],[5,'22301 기계 기술자'],[5,'42202 유아교육 (ECE)'],[5,'72100 기계공'],[5,'72310 목수'],[5,'72400 밀라이트·산업 정비'],[5,'72402 HVAC·냉동 정비'],[5,'72410 자동차 정비사'],[5,'72411 차체·도장 기술자'],[5,'73102 석고·드라이월'],[5,'92014 임산물 가공 감독'],[5,'94132 산업용 재봉'],[5,'94152 제본·마감 기계'],[5,'94201 전자 조립·검사'],[5,'94211 목제품 조립·검사'],[3,'12200 회계 기술자·부기'],[2,'33103 약국 보조'],[2,'60020 소매·도매 관리자'],[2,'63200 요리사'],[2,'63202 제빵사'],[2,'75101 자재 운반']]},
+{n:'웨스트 쿠트니 (West Kootenay, BC)',short:'West Kootenay',entry:50,st:'2026 접수 마감',cut:'최근 선발 약 93점',url:'https://westkootenayimmigration.ca',grid:'https://westkootenayimmigration.ca/wp-content/uploads/2026/02/West-Kootenay-RCIP-Scoring-Grid-2026.pdf',
+ sec:[[20,'보건'],[20,'교육·사회·정부 서비스'],[20,'트레이드·운송'],[15,'비즈니스·금융·행정'],[15,'제조·유틸리티'],[10,'판매·서비스']],
+ occ:[N0,[10,'11100 회계사'],[5,'12200 회계 기술자·부기'],[5,'13110 행정 보조'],[5,'31301 정규 간호사 (RN)'],[5,'32101 실무 간호사 (LPN)'],[5,'33102 간호 보조·PSW'],[5,'42201 사회·지역 서비스 종사자'],[5,'42202 유아교육 (ECE)'],[5,'60020 소매·도매 관리자'],[5,'60030 외식업 관리자'],[5,'62200 셰프'],[5,'63100 보험 설계사'],[5,'72400 밀라이트·산업 정비'],[5,'72410 자동차 정비사'],[5,'73300 트럭 운전'],[5,'94140 식음료 가공'],[0,'44101·63200·63202·64314·65200·73112·75101·75110·95109 (0점 직종)']],
+ note:'업무의 75% 이상을 West Kootenay 지역에서 수행해야 함'},
+{n:'노스 오카나간 슈스왑 (North Okanagan-Shuswap, BC)',short:'North Okanagan-Shuswap',entry:50,st:'2026 접수 마감',cut:'최근 선발 96점 (2026년 9월)',url:'https://rcipnorthokanaganshuswap.com',nos:1,
+ secL:'직종 카테고리',sec:[[20,'카테고리 1 (12200·13111·21321·32124·33100·33101·33102·42201·42202)'],[15,'카테고리 2 (14200·63100·72310·72402·72410·73300·90010·94140)'],[10,'카테고리 3 (13100·60030·62010·62021·63202·65310·75110·94212)'],[10,'기타 직종 (secondary NOC)']],
+ occL:'시급 가산',occH:'직종별 최저 시급 대비 (모든 직종 최소 $22)',occ:[[0,'최저 기준 시급'],[3,'최저 기준보다 $2 이상'],[5,'최저 기준보다 $5 이상']],
+ note:'주유소·패스트푸드·카페테리아 등은 제외, 42201은 고용주당 10명·연 50명 한도'},
+{n:'피스 리어드 (Peace Liard, BC)',short:'Peace Liard',entry:50,st:'2026 접수 마감',cut:'2026년 4월 60명, 10월 추가 25명 추천',url:'https://www.nebcimmigration.ca',
+ sec:[[12,'보건'],[11,'교육·법·사회·정부 서비스'],[10,'트레이드·운송·장비'],[10,'천연자원·농업'],[9,'비즈니스·금융·행정'],[7,'판매·서비스']],
+ occ:[N0,[15,'72404 항공기 정비사'],[15,'72600 조종사·비행 교관'],[13,'33103 약국 보조'],[13,'33109 기타 보건 보조'],[13,'42201 사회·지역 서비스 종사자'],[13,'42202 유아교육 (ECE)'],[10,'12200 회계 기술자·부기'],[10,'13100 행정 담당관'],[10,'13110 행정 보조'],[10,'21222 정보시스템 전문가'],[10,'22220 네트워크·웹 기술자'],[10,'72410 자동차 정비사'],[10,'73201 건물 유지보수'],[10,'73300 트럭 운전 (지역)'],[8,'14401 창고·부품 담당'],[8,'60020 소매·도매 관리자'],[8,'60030 외식업 관리자 (5% 한도)'],[8,'60031 숙박업 관리자'],[8,'63200 요리사'],[3,'14100 일반 사무'],[3,'62010 소매 판매 감독 (5% 한도)'],[3,'62020 외식 감독 (5% 한도)'],[3,'64314 프런트 데스크'],[3,'65100 계산원 (5% 한도)'],[3,'65310 경청소']],
+ note:'추천의 최대 20%는 우선 직종 외 직종에 배정 가능 (섹터 점수만)'},
+{n:'클레어숄름 (Claresholm, AB)',short:'Claresholm',entry:50,st:'2026 접수 중 (월별 배정)',cut:'2026년 36명 배정',url:'https://claresholm-rcip.ca',
+ sec:[[22,'보건'],[17,'제조·유틸리티'],[14,'트레이드·운송'],[13,'교육·법·사회·정부 서비스'],[12,'천연자원·농업'],[10,'판매·서비스 (연 6명 한도)']],
+ occ:[N0,[3,'33102 간호 보조'],[3,'72600 비행 교관'],[2,'13100 행정 담당관'],[2,'31301 정규 간호사 (RN)'],[1,'32101 실무 간호사 (LPN)'],[0,'기타 우선 직종 (0점: 목수·조리사·항공 정비 등)']]}
+];
+
+const PROV=[
+{id:'bc',draw:['BC PNP 초청(ITA) 결과','https://www.welcomebc.ca/immigrate-to-b-c/invitations-to-apply','드로우 날짜·유형·최저 점수·초청 인원'],name:'BC',ko:'브리티시컬럼비아',prog:'BC PNP Skills Immigration – SIRS 등록 점수',max:200,min:null,
+ minText:'최소 점수 없음 · 고점자순 초청',date:'프로그램 가이드 2026년 6월판 (2025.12.4 개편 배점)',
+ src:[['WelcomeBC Skills Immigration','https://www.welcomebc.ca/immigrate-to-b-c/skills-immigration']],
+ groups:[
+ ['직접 관련 경력','최대 40',[
+  {id:'exp',t:'sel',l:'직접 관련 경력',h:'BC 잡오퍼와 같은 NOC, 최근 10년 이내 유급 경력 (파트타임은 50%)',o:[[20,'5년 이상'],[16,'4년 이상 ~ 5년 미만'],[12,'3년 이상 ~ 4년 미만'],[8,'2년 이상 ~ 3년 미만'],[4,'1년 이상 ~ 2년 미만'],[1,'1년 미만'],[0,'없음']]},
+  {id:'canexp',t:'chk',p:10,l:'캐나다 내 직접 관련 경력 1년 이상'},
+  {id:'bcemp',t:'chk',p:10,l:'현재 등록 고용주(BC)에서 같은 직종으로 풀타임 근무 중'}]],
+ ['학력','최대 40',[
+  {id:'edu',t:'sel',l:'최종 학력',o:[[27,'박사'],[22,'석사'],[15,'포스트그래듀에이트 수료증·디플로마'],[15,'학사'],[5,'준학사 (Associate)'],[5,'칼리지 디플로마·수료증 (직업·비직업)'],[0,'고졸 이하']]},
+  {id:'eduloc',t:'sel',l:'학위 취득 지역',h:'최종 post-secondary 학위 기준, 하나만 인정',o:[[0,'캐나다 외 / 해당 없음'],[8,'BC주'],[6,'BC 외 캐나다']]},
+  {id:'desig',t:'chk',p:5,l:'BC 전문 자격 보유 (SkilledTradesBC 트레이드, 실무간호사·ECE·케어에이드 등 지정 직종)'}]],
+ ['언어','최대 40',[
+  {id:'lang',t:'sel',l:'영어 또는 불어',h:'4개 영역 중 가장 낮은 CLB 기준',o:[[30,'CLB 9 이상'],[25,'CLB 8'],[20,'CLB 7'],[15,'CLB 6'],[10,'CLB 5'],[5,'CLB 4'],[0,'CLB 4 미만 / 시험 없음']]},
+  {id:'bil',t:'chk',p:10,l:'영어·불어 모두 CLB 4 이상 (최근 2년 내 시험)'}]],
+ ['잡오퍼 시급','최대 55',[
+  {id:'wage',t:'num',l:'BC 잡오퍼 시급 (CAD)',ph:'예: 32.50',h:'$16부터 1달러당 1점, $70 이상 55점. 연봉은 52주와 주당 시간(30~40)으로 나눔',after:v=>wageBC(v.wage)+'점'}]],
+ ['근무 지역','최대 25',[
+  {id:'area',t:'sel',l:'근무지',d:0,o:[[0,'Area 1: 메트로 밴쿠버'],[5,'Area 2: 스쿼미시·애보츠퍼드·애가시즈·미션·칠리왁'],[15,'Area 3: 그 외 BC 지역']]},
+  {id:'regional',t:'chk',p:10,l:'지역 경력(최근 5년 내 Area 2·3에서 1년) 또는 지역 졸업생',show:v=>S(v,'area')>0}]]
+ ],
+ calc:(v,P,C)=>{const loc=P('edu')>0?P('eduloc'):0;return{secs:[
+  ['직접 관련 경력',Math.min(40,P('exp')+C('canexp')+C('bcemp')),40],
+  ['학력',Math.min(40,P('edu')+loc+C('desig')),40],
+  ['언어',Math.min(40,P('lang')+C('bil')),40],
+  ['잡오퍼 시급',wageBC(v.wage),55],
+  ['근무 지역',P('area')+(S(v,'area')>0?C('regional'):0),25]],
+  notes:['참고: 2026년 10월 29일 Innovate(고경제효과) 드로우 최저 131점 (BC는 직종별 타깃 드로우도 별도 진행)']}}},
+
+{id:'ab',draw:['AAIP 처리 현황 · 드로우 정보','https://www.alberta.ca/aaip-processing-information','스트림별 드로우 날짜·최저 EOI 점수·초청 인원'],name:'AB',ko:'앨버타',prog:'AAIP Worker Expression of Interest',max:100,min:null,
+ minText:'최소 점수 없음 · 드로우별 커트라인',date:'Worker EOI Points Grid (2026년 9월 28일자)',
+ src:[['AAIP Worker EOI 배점표 (PDF)','https://alberta.ca/system/files/im-worker-stream-expression-of-interest-points-grid.pdf']],
+ groups:[
+ ['학력','최대 22',[
+  {id:'edu',t:'sel',l:'최종 학력',o:[[12,'박사'],[10,'석사'],[7,'학사'],[7,'트레이드 자격증·디플로마'],[4,'칼리지 디플로마·수료증'],[0,'고졸 이하']]},
+  {id:'eduloc',t:'sel',l:'캐나다 내 취득 지역',o:[[10,'앨버타주'],[6,'앨버타 외 캐나다'],[0,'캐나다 외 / 해당 없음']]}]],
+ ['언어','최대 13',[
+  {id:'en',t:'sel',l:'영어 (최저 영역 CLB)',o:[[10,'CLB 6 이상'],[8,'CLB 5'],[5,'CLB 4'],[0,'CLB 3 이하 / 시험 없음']]},
+  {id:'fr',t:'sel',l:'불어 (최저 영역 NCLC)',h:'영어·불어 중 높은 쪽 점수 적용, 둘 다 4 이상이면 이중언어 +3',o:[[8,'NCLC 6 이상'],[5,'NCLC 5'],[3,'NCLC 4'],[0,'NCLC 3 이하 / 시험 없음']]}]],
+ ['경력','최대 21',[
+  {id:'tot',t:'sel',l:'총 경력 (캐나다+해외)',o:[[11,'12개월 이상'],[7,'6~11개월'],[3,'6개월 미만']]},
+  {id:'can',t:'sel',l:'캐나다 내 경력',o:[[10,'앨버타 6개월 이상'],[6,'앨버타 외 캐나다 6개월 이상'],[0,'없음']]}]],
+ ['나이·가족','최대 13',[
+  {id:'age',t:'sel',l:'나이',o:[[3,'18~20세'],[5,'21~34세'],[4,'35~49세'],[3,'50세 이상']]},
+  {id:'fam',t:'chk',p:8,l:'앨버타 거주 부모·자녀·형제자매 (시민권자·영주권자, 18세 이상)'}]],
+ ['경제적 요소','최대 31',[
+  {id:'jo',t:'chk',p:10,l:'앨버타 영구 풀타임 잡오퍼'},
+  {id:'sp',t:'sel',l:'지역·특정 산업 잡오퍼',d:0,o:[[0,'해당 없음'],[6,'Rural Renewal 커뮤니티 추천서'],[6,'관광·숙박 협회 회원사 잡오퍼'],[6,'경찰기관(AACP 회원) 잡오퍼']]},
+  {id:'loc',t:'sel',l:'잡오퍼 근무지',show:v=>!!v.jo,o:[[0,'캘거리·에드먼턴 CMA'],[5,'Rural Renewal 지정 커뮤니티'],[5,'그 외 앨버타 지역']],d:0},
+  {id:'reg',t:'chk',p:10,l:'규제 직종 잡오퍼 + 앨버타 자격·면허 보유'}]]
+ ],
+ calc:(v,P,C)=>{const en=P('en'),fr=P('fr');return{secs:[
+  ['학력',P('edu')+(P('edu')>0?P('eduloc'):0),22],
+  ['언어',Math.max(en,fr)+(en>0&&fr>0?3:0),13],
+  ['경력',P('tot')+P('can'),21],
+  ['나이',P('age'),5],['앨버타 가족',C('fam'),8],
+  ['잡오퍼',C('jo')+P('sp'),16],['근무지',v.jo?P('loc'):0,5],['규제 직종',C('reg'),10]],
+  warn:en===0&&fr===0?['EOI 제출에는 영어 CLB 4 또는 불어 NCLC 4 이상(4개 영역)이 필요합니다.']:[],
+  notes:['참고: 2026년 11월 2일 드로우 최저 51점 (스트림·직종별로 다름)','IRCC 체류 신분, NOC, 고용주 업종은 점수 없이 선발에만 활용']}}},
+
+{id:'sk',draw:['SINP 숙련 근로자 EOI 드로우','https://www.saskatchewan.ca/residents/moving-to-saskatchewan/live-in-saskatchewan/by-immigrating/saskatchewan-immigrant-nominee-program/browse-sinp-programs/applicants-international-skilled-workers/international-skilled-worker-eoi-system','OID·Express Entry 드로우별 최저 점수와 대상 직종'],name:'SK',ko:'서스캐처원',prog:'SINP International Skilled Worker 평가표',max:110,min:60,
+ minText:'신청 최소 60점',date:'saskatchewan.ca 배점표 (2026년 확인)',
+ src:[['SINP 자격 평가 (공식)','https://www.saskatchewan.ca/residents/moving-to-saskatchewan/live-in-saskatchewan/by-immigrating/saskatchewan-immigrant-nominee-program/assess-your-eligibility']],
+ groups:[
+ ['신청 카테고리','',[
+  {id:'stream',t:'sel',l:'하위 카테고리',np:1,d:0,o:[[0,'Employment Offer (잡오퍼)'],[0,'Occupations In-Demand'],[0,'Saskatchewan Express Entry']]}]],
+ ['Factor I · 노동시장 성공 요소','최대 80',[
+  {id:'edu',t:'sel',l:'학력',o:[[23,'석사 또는 박사'],[20,'학사 (3년 이상 학위)'],[20,'저니맨 동등 트레이드 자격'],[15,'2~3년 과정 디플로마'],[12,'1년 이상 과정 수료증'],[0,'해당 없음']]},
+  {id:'e5',t:'sel',l:'최근 5년 내 숙련 경력',o:[[10,'5년'],[8,'4년'],[6,'3년'],[4,'2년'],[2,'1년'],[0,'없음']]},
+  {id:'e10',t:'sel',l:'6~10년 전 숙련 경력',o:[[5,'5년'],[4,'4년'],[3,'3년'],[2,'2년'],[0,'1년 이하 / 없음']]},
+  {id:'l1',t:'sel',l:'제1 언어 (영어 또는 불어)',o:[[20,'CLB 8 이상'],[18,'CLB 7'],[16,'CLB 6'],[14,'CLB 5'],[12,'CLB 4'],[0,'시험 없음']]},
+  {id:'l2',t:'sel',l:'제2 언어',o:[[10,'CLB 8 이상'],[8,'CLB 7'],[6,'CLB 6'],[4,'CLB 5'],[2,'CLB 4'],[0,'해당 없음']]},
+  {id:'age',t:'sel',l:'나이',o:[[0,'18세 미만'],[8,'18~21세'],[12,'22~34세'],[10,'35~45세'],[8,'46~50세'],[0,'50세 초과']]}]],
+ ['Factor II · 서스캐처원 연계','최대 30',[
+  {id:'offer',t:'chk',p:30,l:'서스캐처원 고용주의 고숙련 잡오퍼',show:v=>S(v,'stream')===0},
+  {id:'rel',t:'chk',p:20,l:'서스캐처원 거주 가까운 가족 (시민권자·영주권자)',show:v=>S(v,'stream')>0},
+  {id:'work',t:'chk',p:5,l:'최근 5년 내 서스캐처원 12개월 이상 근무 (유효 워크퍼밋)'},
+  {id:'study',t:'chk',p:5,l:'서스캐처원 교육기관 1학년 이상 풀타임 수학 (유효 스터디퍼밋)'}]]
+ ],
+ calc:(v,P,C)=>{const s=S(v,'stream');return{secs:[
+  ['학력',P('edu'),23],['숙련 경력',P('e5')+P('e10'),15],['언어',P('l1')+P('l2'),30],['나이',P('age'),12],
+  ['서스캐처원 연계',Math.min(30,(s===0?C('offer'):C('rel'))+C('work')+C('study')),30]],
+  notes:['60점은 신청 자격일 뿐, 최근 OID·EE 드로우는 대체로 60~75점 선','언어는 최소 CLB 4 필요']}}},
+
+{id:'mb',draw:['MPNP EOI 드로우 결과','https://immigratemanitoba.com/notices/eoi-draw','드로우 회차별 최저 랭킹 점수·초청 인원 (Skilled Worker in Manitoba / Overseas 구분)'],name:'MB',ko:'매니토바',prog:'MPNP EOI 랭킹 점수 + 해외 신청자(SWO) 자격 평가',max:1000,min:null,
+ minText:'EOI 최소 점수 없음 · 해외 신청자는 자격 60점 이상',date:'immigratemanitoba.com 배점 (2026년 11월 확인)',
+ src:[['Immigrate Manitoba','https://immigratemanitoba.com']],
+ groups:[
+ ['언어 · 제1 공용어 (영역별)','EOI 125 · SWO 25',[...clb4(['r','w','li','s'],mbLang),
+  {id:'l2',t:'chk',p:25,l:'제2 공용어 CLB 5 이상'}]],
+ ['나이','EOI 75 · SWO 10',[
+  {id:'age',t:'sel',l:'EOI 제출일 기준 나이',o:[[0,'18세 미만'],[20,'18세'],[30,'19세'],[40,'20세'],[75,'21~45세'],[40,'46세'],[30,'47세'],[20,'48세'],[10,'49세'],[0,'50세 이상']]}]],
+ ['경력','EOI 175 · SWO 15',[
+  {id:'exp',t:'sel',l:'최근 5년 풀타임 경력',h:'주 30시간 이상, 한 고용주에서 6개월 이상',o:[[75,'4년 이상'],[60,'3년'],[50,'2년'],[40,'1년'],[0,'1년 미만']]},
+  {id:'lic',t:'chk',p:100,l:'매니토바 면허 직종 — 면허 절차 모두 완료 (EOI만)'}]],
+ ['학력','EOI 125 · SWO 25',[
+  {id:'edu',t:'sel',l:'최종 학력',o:[[125,'석사 또는 박사'],[115,'2년 이상 과정 2개 이상'],[110,'3년 이상 과정 1개'],[100,'2년 과정 1개'],[70,'1년 과정'],[70,'트레이드 자격증'],[0,'정규 post-secondary 없음']]}]],
+ ['적응력','EOI 500 · SWO 25',[
+  {id:'dem',t:'sel',l:'매니토바 수요 (Manitoba Demand)',d:0,o:[[0,'해당 없음'],[500,'매니토바 6개월 이상 재직 + 동일 고용주 장기 잡오퍼'],[500,'Strategic Initiative 초청(ITA) 받음']]},
+  {id:'conn',t:'sel',l:'매니토바 연고 (가장 높은 1개)',d:0,o:[[0,'없음'],[200,'가까운 친척'],[100,'매니토바 근무 6개월 이상'],[100,'매니토바 post-secondary 2년 이상 이수'],[50,'매니토바 post-secondary 1년 이수'],[50,'친구 또는 먼 친척']]},
+  {id:'reg',t:'chk',p:50,l:'위니펙 외 지역 정착 (지역 연고 필요)'}]],
+ ['위험 요소','EOI 감점',[
+  {id:'wo',t:'chk',p:-100,l:'다른 주에서 근무한 경력'},
+  {id:'so',t:'chk',p:-100,l:'다른 주에서 공부한 경력'}]]
+ ],
+ calc:(v,P,C)=>{const L=['r','w','li','s'].map(P),lang=Math.min(125,L.reduce((a,b)=>a+b,0)+C('l2'));
+  const conn=S(v,'conn'),dem=S(v,'dem');
+  const sLow=[0,12,17,20,22,25].indexOf(Math.min(...L));const sL1=[0,12,14,16,18,20][sLow<0?0:sLow];
+  const sAge=[0,4,6,8,10,8,6,4,2,0][S(v,'age')],sExp=[15,12,10,8,0][S(v,'exp')],sEdu=[25,23,20,20,14,14,0][S(v,'edu')];
+  const sAd=Math.max([0,20,12,12,10,10][conn],dem===2?20:0);
+  const sReg=sAd>0&&v.reg?5:0;const sTot=sL1+(v.l2?5:0)+sAge+sExp+sEdu+sAd+sReg;
+  return{secs:[
+  ['언어',lang,125],['나이',P('age'),75],['경력',Math.min(175,P('exp')+C('lic')),175],['학력',P('edu'),125],
+  ['적응력',Math.min(500,Math.max(P('dem'),P('conn')+(conn>0?C('reg'):0))),500],['위험 요소 감점',C('wo')+C('so'),0]],
+  sub:{t:'해외 신청자(SWO) 자격 평가',total:sTot,max:100,min:60,ok:sAd>0,
+   bad:sAd>0?'':'매니토바 연고가 없으면 SWO 신청 불가',
+   rows:[['언어',sL1+(v.l2?5:0),25],['나이',sAge,10],['경력',sExp,15],['학력',sEdu,25],['적응력',sAd+sReg,25]]},
+  notes:['참고: 2026년 10월 22일 Skilled Worker in Manitoba 드로우 최저 846점','SWO 자격 점수는 같은 입력값을 해외 신청자 100점 평가표로 환산한 값 (언어는 4개 영역 중 최저 CLB 기준)','해외 신청자는 SWO 60점 이상을 충족한 뒤 EOI 랭킹으로 다시 경쟁']}}},
+
+{id:'on',draw:['OINP 초청(ITA) 결과','https://www.ontario.ca/page/invitations-apply-oinp','스트림별 초청 날짜·점수 범위. Workforce Priority 스트림 첫 드로우는 이 페이지에 게시 예정'],name:'ON',ko:'온타리오',prog:'OINP Ontario Workforce Priority Stream EOI',max:132,min:null,
+ minText:'최소 점수 없음 · 드로우별 커트라인',date:'ontario.ca 배점 (2026년 10월 20일 업데이트)',
+ src:[['OINP (ontario.ca)','https://www.ontario.ca/page/ontario-immigrant-nominee-program-oinp']],
+ groups:[
+ ['잡오퍼·고용','최대 72',[
+  {id:'teer',t:'sel',l:'잡오퍼 NOC TEER',o:[[9,'TEER 0 또는 1'],[6,'TEER 2 또는 3'],[0,'TEER 4 또는 5']]},
+  {id:'cat',t:'sel',l:'NOC 대분류 (첫 자리)',o:[[10,'3 · 보건'],[8,'7 · 트레이드·운송·장비'],[6,'2 · 자연·응용과학'],[4,'0 경영 · 1 비즈니스·행정 · 4 교육·법·사회 · 8 천연자원·농업 · 9 제조·유틸리티'],[2,'5 예술·문화·스포츠 · 6 판매·서비스']]},
+  {id:'wage',t:'num',l:'잡오퍼 시급 (CAD)',ph:'예: 36.00',h:'$40 이상 15 · $35 12 · $30 10 · $25 8 · $20 5',after:v=>wageON(v.wage)+'점'},
+  {id:'pos',t:'sel',l:'잡오퍼 직무에서 온타리오 풀타임 근무',o:[[18,'24개월 초과'],[15,'13~24개월'],[12,'6~12개월'],[0,'6개월 미만 / 해당 직무 미근무']]},
+  {id:'onx',t:'sel',l:'온타리오 근무 경력 (직무 무관)',h:'잡오퍼 직무 6개월 미만일 때 대신 적용',show:v=>v.pos===3,o:[[12,'24개월 초과'],[9,'13~24개월'],[6,'6~12개월'],[0,'6개월 미만 / 미근무']]},
+  {id:'earn',t:'sel',l:'캐나다 연소득',h:'최근 5년 내 CRA 소득확인서(NOA) 1건 기준',o:[[10,'$80,000 이상'],[8,'$70,000~79,999'],[6,'$50,000~69,999'],[4,'$30,000~49,999'],[0,'$30,000 미만 / 없음']]},
+  {id:'status',t:'sel',l:'캐나다 체류 신분',o:[[10,'유효한 워크퍼밋'],[5,'유효한 스터디퍼밋'],[0,'없음']]}]],
+ ['학력','최대 20',[
+  {id:'edu',t:'sel',l:'최종 학력',h:'캐나다 학위 또는 ECA 필요',o:[[10,'박사 / 의학·치의학·수의학·검안학'],[8,'석사'],[6,'학사 이상 대학 수료증·디플로마'],[6,'학사'],[5,'온타리오 칼리지 대학원 수료증 (OCGC)'],[5,'학사 미만 대학 수료증·디플로마'],[5,'기타 칼리지·CEGEP 수료증·디플로마'],[5,'견습·트레이드 자격'],[0,'칼리지·트레이드 미만']]},
+  {id:'cedu',t:'sel',l:'캐나다 post-secondary 학위 수',h:'1년 이상 풀타임 과정',o:[[10,'2개 이상'],[5,'1개'],[0,'없음']]}]],
+ ['언어','최대 25',[
+  {id:'lang',t:'sel',l:'영어 또는 불어 (최저 영역)',o:[[15,'CLB 9 이상'],[12,'CLB 8'],[8,'CLB 7'],[4,'CLB 6'],[0,'CLB 5 이하']]},
+  {id:'nl',t:'sel',l:'공용어 구사 수',o:[[10,'영어·불어 2개 (모두 CLB 6 이상)'],[5,'1개']]}]],
+ ['근무 지역','최대 15',[
+  {id:'region',t:'sel',l:'잡오퍼 근무지',d:5,o:[[15,'북부 온타리오 (서드버리·선더베이 등)'],[10,'동부 온타리오 (오타와·킹스턴 등)'],[10,'GTA 외 중부 (워털루·궬프·심코 등)'],[10,'남서부 (해밀턴·런던·나이아가라·윈저 등)'],[5,'GTA (토론토 제외: 더럼·할튼·필·요크)'],[0,'토론토']]}]]
+ ],
+ calc:(v,P)=>({secs:[['NOC TEER',P('teer'),9],['NOC 대분류',P('cat'),10],['시급',wageON(v.wage),15],
+  ['온타리오 경력',P('pos')>0?P('pos'):P('onx'),18],['캐나다 소득',P('earn'),10],['체류 신분',P('status'),10],
+  ['학력',P('edu')+P('cedu'),20],['언어',P('lang')+P('nl'),25],['근무 지역',P('region'),15]],
+  notes:['자영업 의사(self-employed physician) 경로는 시급 항목 없이 최대 117점','2026년 7월 신설 Workforce Priority 스트림 기준 (기존 8개 스트림 대체)']})},
+
+{id:'nbee',draw:['NBPNP 2026년 초청 결과','https://www2.gnb.ca/content/gnb/en/corporate/promo/immigration/immigrating-to-nb/invitations-to-apply/previous-invitations-2026.html','스트림·경로·대상 직종별 초청 인원'],name:'NB EE',ko:'뉴브런즈윅 EE',prog:'NB Express Entry Stream 선발 요소',max:100,min:67,
+ minText:'신청 최소 67점',date:'NB Express Entry 가이드 기준',
+ src:[['ImmigrationNB (gnb.ca)','https://www.gnb.ca/en/topic/family-home-community/immigration/provincial-nominee-program.html']],
+ groups:[
+ ['나이','최대 12',[{id:'age',t:'sel',l:'나이',o:[[12,'22~35세'],[11,'36세'],[10,'37세'],[9,'38세'],[8,'39세'],[7,'40세'],[6,'41세'],[5,'42세'],[4,'43세'],[3,'44세'],[2,'45세'],[1,'46세'],[0,'19~21세 / 47~55세']]}]],
+ ['공용어 · 제1 공용어 (영역별)','최대 28',[...clb4(['r','w','li','s'],[[6,'CLB 9 이상'],[5,'CLB 8'],[4,'CLB 7'],[0,'CLB 7 미만 (자격 미달)']]),
+  {id:'l2',t:'chk',p:4,l:'제2 공용어 CLB 5 이상 (4개 영역)'}]],
+ ['학력·경력','최대 40',[
+  {id:'edu',t:'sel',l:'최종 학력',o:[[25,'박사'],[23,'석사 / 면허 전문직 학위'],[22,'2개 이상 학위 (1개는 3년 이상)'],[21,'학사 또는 3년 이상 과정'],[19,'2년 과정'],[15,'1년 과정'],[5,'고등학교 졸업']]},
+  {id:'exp',t:'sel',l:'TEER 0~3 경력 (최근 10년)',o:[[15,'6년 이상'],[13,'4~5년'],[11,'2~3년'],[9,'1년']]}]],
+ ['NB 고용·적응력','최대 20',[
+  {id:'emp',t:'chk',p:10,l:'NB에서 근무 중 (LMIA 승인, 또는 LMIA 면제로 지명 고용주에서 1년 이상)'},
+  {id:'a1',t:'chk',p:10,l:'NB 풀타임 근무 1년 이상 (TEER 0~3)'},
+  {id:'a2',t:'chk',p:5,l:'NB 교육기관 2년 이상 풀타임 수학'},
+  {id:'a3',t:'chk',p:5,l:'적격 NB 잡오퍼 보유'},
+  {id:'a4',t:'chk',p:5,l:'NB 거주 친척 (12개월 이상, 시민권자·영주권자)'},
+  {id:'a5',t:'chk',p:5,l:'배우자 영어·불어 CLB 4 이상'},
+  {id:'a6',t:'chk',p:5,l:'배우자 NB 풀타임 근무 1년 이상'},
+  {id:'a7',t:'chk',p:5,l:'배우자 NB 2년 이상 풀타임 수학'}]]
+ ],
+ calc:(v,P,C)=>{const L=['r','w','li','s'].map(P);return{secs:[['나이',P('age'),12],
+  ['공용어',L.reduce((a,b)=>a+b,0)+C('l2'),28],['학력',P('edu'),25],['경력',P('exp'),15],['NB 고용',C('emp'),10],
+  ['적응력',Math.min(10,['a1','a2','a3','a4','a5','a6','a7'].reduce((a,k)=>a+C(k),0)),10]],
+  warn:L.some(x=>x===0)?['제1 공용어는 4개 영역 모두 CLB 7 이상이어야 신청할 수 있습니다.']:[],
+  notes:['적응력은 여러 항목을 체크해도 최대 10점','최근 EE 드로우는 Employment in New Brunswick 경로 위주']}}},
+
+{id:'nbsw',draw:['NBPNP 2026년 초청 결과','https://www2.gnb.ca/content/gnb/en/corporate/promo/immigration/immigrating-to-nb/invitations-to-apply/previous-invitations-2026.html','스트림·경로·대상 직종별 초청 인원'],name:'NB SW',ko:'뉴브런즈윅 SW',prog:'NB Skilled Worker Stream 선발 요소',max:100,min:60,
+ minText:'신청 최소 60점',date:'NB Skilled Worker 가이드 (2026년)',
+ src:[['ImmigrationNB (gnb.ca)','https://www.gnb.ca/en/topic/family-home-community/immigration/provincial-nominee-program.html']],
+ groups:[
+ ['나이','최대 10',[{id:'age',t:'sel',l:'나이',o:[[10,'22~55세'],[8,'19~21세']]}]],
+ ['언어 · 제1 공용어 (영역별)','최대 28',[...clb4(['r','w','li','s'],[[6,'CLB 7 이상'],[5,'CLB 5~6'],[4,'CLB 4'],[0,'CLB 4 미만 (자격 미달)']]),
+  {id:'l2',t:'chk',p:4,l:'제2 공용어 CLB 4 이상 (4개 영역)'}]],
+ ['학력·경력','최대 40',[
+  {id:'edu',t:'sel',l:'최종 학력',o:[[20,'박사'],[20,'석사 / 면허 전문직 학위'],[19,'2개 이상 학위 (1개는 3년 이상)'],[19,'학사 또는 3년 이상 과정'],[18,'2년 과정'],[17,'1년 과정'],[15,'고등학교 졸업']]},
+  {id:'exp',t:'sel',l:'최근 5년 내 희망 직종 경력',o:[[20,'5년'],[16,'4년'],[12,'3년'],[8,'2년'],[5,'1년'],[0,'1년 미만']]}]],
+ ['적응력','최대 12',[
+  {id:'nbw',t:'sel',l:'NB 근무 경력 (최근 5년)',d:0,o:[[0,'없음'],[7,'1년 이상'],[10,'2년 이상']]},
+  {id:'nbs',t:'sel',l:'NB post-secondary 수학',d:0,o:[[0,'없음'],[7,'1년 이상'],[10,'2년 이상']]},
+  {id:'lmia',t:'chk',p:8,l:'고용주 LMIA 승인 / LMIA 면제 / 주정부 해외 채용 행사로 채용'},
+  {id:'grad',t:'chk',p:7,l:'NB post-secondary 졸업 + NB 근무 6개월 이상'},
+  {id:'rel',t:'chk',p:5,l:'NB 거주 가까운 친척 (12개월 이상)'},
+  {id:'spw',t:'chk',p:5,l:'배우자 NB 근무 1년 이상'},
+  {id:'spl',t:'chk',p:5,l:'배우자 CLB 4 이상'}]],
+ ['우선 직종','최대 10',[
+  {id:'pri',t:'chk',p:10,l:'우선 직종 (교육·보건·제조·운송·비즈니스 서비스센터) + 현지 채용 노력 입증'}]]
+ ],
+ calc:(v,P,C)=>{const L=['r','w','li','s'].map(P);return{secs:[['나이',P('age'),10],
+  ['언어',L.reduce((a,b)=>a+b,0)+C('l2'),28],['학력',P('edu'),20],['경력',P('exp'),20],
+  ['적응력',Math.min(12,P('nbw')+P('nbs')+C('lmia')+C('grad')+C('rel')+C('spw')+C('spl')),12],['우선 직종',C('pri'),10]],
+  warn:L.some(x=>x===0)?['4개 영역 모두 최소 CLB 4가 필요합니다.']:[],
+  notes:['2026년 5월 4일부터 NB Experience 경로 초청은 보건·교육·건설 분야로 제한','적응력은 최대 12점']}}},
+
+{id:'pei',draw:['PEI EOI 드로우 결과','https://www.princeedwardisland.ca/en/information/office-of-immigration/expression-of-interest-draws','월별 초청 인원과 선발 기준 (Labour·EE 최저 점수는 비공개)'],name:'PEI',ko:'프린스에드워드아일랜드',prog:'PEI PNP EOI 배점 (Labour Impact · Express Entry)',max:100,min:null,
+ minText:'커트라인 비공개 · 직종·산업 우선 선발',date:'PEI Workforce Application Guide (2026년 1월)',
+ src:[['PEI Workforce Application Guide (PDF)','https://www.princeedwardisland.ca/sites/default/files/publications/pei_workforce_application_guide.pdf']],
+ groups:[
+ ['스트림','',[{id:'stream',t:'sel',l:'신청 스트림',np:1,d:0,o:[[0,'Express Entry · 잡오퍼 있음'],[0,'Express Entry · 잡오퍼 없음'],[0,'Skilled Worker / Critical Worker'],[0,'Intermediate Experience / Occupations in Demand'],[0,'International Graduate']]}]],
+ ['나이·언어·학력·경력','',[
+  {id:'age',t:'sel',l:'나이',o:[[v=>[7,7,7,7,10][S(v,'stream')],'18~24세'],[v=>[20,20,15,15,25][S(v,'stream')],'25~29세'],[v=>[15,15,15,15,25][S(v,'stream')],'30~44세'],[v=>[10,10,10,10,15][S(v,'stream')],'45~49세'],[0,'50세 이상']]},
+  {id:'lang',t:'sel',l:'언어 (최저 영역)',show:v=>S(v,'stream')<4,o:[[v=>S(v,'stream')===2?20:0,'고용주 서명 PEIW-02 (Skilled Worker 한정)'],[20,'CLB 9~10'],[v=>[15,15,17,17][S(v,'stream')],'CLB 8'],[v=>[10,10,15,15][S(v,'stream')],'CLB 7'],[v=>[0,0,10,10][S(v,'stream')],'CLB 6'],[v=>[0,0,5,5][S(v,'stream')],'CLB 5'],[0,'CLB 4 이하']]},
+  {id:'edu',t:'sel',l:'최종 학력',o:[[v=>[15,15,15,15,35][S(v,'stream')],'석사 또는 박사'],[v=>[12,12,12,15,20][S(v,'stream')],'학사 (3년 이상)'],[v=>[10,10,10,15,20][S(v,'stream')],'디플로마 (1~2년 이상)'],[0,'고등학교 졸업']]},
+  {id:'exp',t:'sel',l:'풀타임 경력',show:v=>S(v,'stream')<4,o:[[v=>[15,20,20,20][S(v,'stream')],'6년 초과'],[15,'4~6년'],[10,'2~4년'],[v=>S(v,'stream')<2?5:0,'1~2년'],[0,'1년 미만']]}]],
+ ['고용','',[
+  {id:'e1',t:'chk',p:5,l:'워크퍼밋으로 PEI 영구직 근무 중',show:v=>S(v,'stream')!==1},
+  {id:'e2',t:'chk',p:v=>S(v,'stream')===0?5:10,l:'학력과 관련된 PEI 잡오퍼',show:v=>S(v,'stream')!==1},
+  {id:'e5',t:'chk',p:5,l:'경력과 관련된 PEI 잡오퍼',show:v=>S(v,'stream')>=2},
+  {id:'e3',t:'chk',p:5,l:'PEI 규제기관의 해외 자격 인증 (ECA 아님)'},
+  {id:'e4',t:'chk',p:5,l:'PEI 1년 이상 연속 풀타임 근무'}]],
+ ['적응력','',[
+  {id:'f1',t:'chk',p:5,l:'PEI 거주 가까운 가족 (12개월 이상, 시민권자·영주권자)'},
+  {id:'f2',t:'chk',p:5,l:'배우자 또는 자녀 CLB 6 이상'},
+  {id:'f3',t:'chk',p:5,l:'PEI 주거용 부동산 12개월 이상 소유'},
+  {id:'f4',t:'chk',p:5,l:'PEI post-secondary 졸업'},
+  {id:'f5',t:'chk',p:5,l:'배우자 최근 5년 내 3년 이상 경력'},
+  {id:'f6',t:'chk',p:5,l:'자녀 PEI 교육기관 6개월 이상 재학',show:v=>S(v,'stream')>=2}]]
+ ],
+ calc:(v,P,C)=>{const s=S(v,'stream'),ig=s===4;
+  const mx={age:[20,20,15,15,25][s],lang:ig?0:20,edu:[15,15,15,15,35][s],exp:ig?0:[15,20,20,20][s],emp:[15,10,15,15,20][s],ad:[15,15,15,15,20][s]};
+  const emp=(s!==1?C('e1')+C('e2'):0)+(s>=2?C('e5'):0)+C('e3')+C('e4');
+  const ad=C('f1')+C('f2')+C('f3')+C('f4')+C('f5')+(s>=2?C('f6'):0);
+  const secs=[['나이',P('age'),mx.age]];
+  if(!ig){secs.push(['언어',P('lang'),20]);}
+  secs.push(['학력',P('edu'),mx.edu]);
+  if(!ig){secs.push(['경력',Math.min(mx.exp,P('exp')),mx.exp]);}
+  secs.push(['고용',Math.min(mx.emp,emp),mx.emp],['적응력',Math.min(mx.ad,ad),mx.ad]);
+  return{secs,notes:['PEI는 최소·커트라인 점수를 공개하지 않으며, 최근 드로우는 우선 직종·산업 중심','가이드 표 일부(고졸 학력 등)는 스트림별 해석이 필요해 보수적으로 계산']}}},
+
+{id:'nt',draw:['NWT 이민 (드로우 결과 공지)','https://www.immigratenwt.ca','드로우 결과는 NWT 정부 보도자료로 점수 범위와 함께 발표'],name:'NWT',ko:'노스웨스트준주',prog:'NTNP Employer-Driven Stream EOI',max:845,min:null,
+ minText:'최소 점수 없음 · 드로우별 선발',date:'Employer-Driven Stream EOI 배점표 (2026년 도입)',
+ src:[['NWT EOI 배점표 (PDF)','https://www.immigratenwt.ca/sites/immigratenwt/files/employer-driven_stream_expression_of_interest_points_grid.pdf']],
+ groups:[
+ ['A · 인적 자본 — 언어 (영역별)','최대 125',[...clb4(['r','w','li','s'],[[25,'CLB 8 이상'],[22,'CLB 7'],[20,'CLB 6'],[17,'CLB 5'],[12,'CLB 4'],[0,'CLB 4 미만']]),
+  {id:'l2',t:'chk',p:25,l:'제2 공용어 CLB 5 이상'}]],
+ ['A · 인적 자본 — 나이·경력·학력','최대 250',[
+  {id:'age',t:'sel',l:'나이',o:[[0,'18세 미만'],[40,'18~20세'],[50,'21~44세'],[30,'45~49세'],[10,'50세 이상']]},
+  {id:'exp',t:'sel',l:'최근 10년 동일·유사 직종 풀타임 경력',o:[[100,'5년 이상'],[80,'4년'],[60,'3년'],[40,'2년'],[20,'1년'],[10,'6개월'],[0,'6개월 미만']]},
+  {id:'edu',t:'sel',l:'학력',o:[[100,'지명 직종과 관련된 post-secondary'],[80,'석사 또는 박사'],[60,'학사'],[50,'트레이드 자격증'],[40,'디플로마'],[20,'post-secondary 수료증'],[0,'정규 post-secondary 없음']]}]],
+ ['B · NWT 노동시장 연계','최대 340',[
+  {id:'teer',t:'sel',l:'NWT 지명 직종 TEER',o:[[100,'TEER 0 또는 1'],[60,'TEER 2 또는 3'],[30,'TEER 4 또는 5']]},
+  {id:'trade',t:'chk',p:40,l:'지정 숙련 트레이드 직종 잡오퍼'},
+  {id:'loc',t:'chk',p:50,l:'옐로나이프 외 NWT 지역 풀타임 근무'},
+  {id:'nwx',t:'sel',l:'NWT 풀타임 근무 경력 (최근 10년)',o:[[100,'3년 이상'],[75,'2년'],[50,'1년'],[0,'1년 미만']]},
+  {id:'wp',t:'chk',p:50,l:'NWT 고용주 지정 워크퍼밋 보유'}]],
+ ['C · NWT 적응력','최대 130',[
+  {id:'nwe',t:'sel',l:'NWT 교육기관 학력',o:[[100,'디플로마 이상'],[75,'수료증'],[0,'없음']]},
+  {id:'fam',t:'chk',p:30,l:'NWT 거주 조부모·부모·형제자매 (시민권자·영주권자)'}]]
+ ],
+ calc:(v,P,C)=>({secs:[['언어',Math.min(125,P('r')+P('w')+P('li')+P('s')+C('l2')),125],['나이',P('age'),50],['경력',P('exp'),100],['학력',P('edu'),100],
+  ['NWT 고용 (TEER)',P('teer'),100],['트레이드 잡오퍼',C('trade'),40],['근무 지역',C('loc'),50],['NWT 경력',P('nwx'),100],['워크퍼밋',C('wp'),50],
+  ['NWT 학력',P('nwe'),100],['NWT 가족',C('fam'),30]],notes:['고용주가 EOI를 제출하고 외국인 근로자는 설문을 작성하는 방식','2026년 배정 300명, 연 4회 드로우']})},
+
+{id:'rcip',name:'RCIP',ko:'농촌 커뮤니티 이민',prog:'Rural Community Immigration Pilot — 커뮤니티 추천 점수',max:125,
+ min:v=>RC[S(v,'com')].entry,minText:v=>RC[S(v,'com')].entry===79?'풀 진입 최소 79점 · 각 요소 10점 이상':'최소 50점 · 각 요소 10점 이상',
+ date:'커뮤니티별 2026년 배점표 (2026년 10~11월 확인)',tag:v=>RC[S(v,'com')].n,
+ src:v=>{const c=RC[S(v,'com')];return[[c.short+' 공식 사이트',c.url]].concat(c.grid?[[c.short+' 배점표 (PDF)',c.grid]]:[])},
+ draw:v=>{const c=RC[S(v,'com')];return[c.short+' RCIP 인테이크·선발 공지',c.url,`${c.st} · ${c.cut}`]},
+ groups:[
+ ['커뮤니티','',[{id:'com',t:'sel',l:'추천 커뮤니티',np:1,d:0,reset:['sec','occ'],o:()=>RC.map(c=>[0,c.n]),h:'점수제를 쓰는 9개 커뮤니티. 선착순·체크리스트 방식 5곳은 아래 참고'}]],
+ ['① 잡오퍼','최대 25',[
+  {id:'sec',t:'sel',l:v=>RC[S(v,'com')].secL||'우선 섹터 (NOC 대분류)',o:v=>RC[S(v,'com')].sec.concat(RC[S(v,'com')].nos?[]:[[0,'우선 섹터 아님']])},
+  {id:'occ',t:'sel',l:v=>RC[S(v,'com')].occL||'우선 직종 (NOC)',o:v=>RC[S(v,'com')].occ,h:v=>RC[S(v,'com')].occH||'목록에 없는 직종은 섹터 점수만 인정'}]],
+ ['② 근무 경력','최대 25',[
+  {id:'exp',t:'sel',l:'최근 3년 내 관련 경력',h:'풀타임 1년 = 1,560시간, 잡오퍼 TEER에 맞는 경력',o:[[25,'4년 이상'],[20,'3년'],[15,'2년'],[10,'1년'],[10,'유학생 경력 면제 (현지 공립 졸업생)'],[0,'1년 미만 (자격 미달)']]}]],
+ ['③ 언어','최대 25',[
+  {id:'teer',t:'sel',l:'잡오퍼 TEER',np:1,d:1,o:[[0,'TEER 0 또는 1'],[0,'TEER 2 또는 3'],[0,'TEER 4 또는 5']],h:'NOC 코드 두 번째 자리'},
+  {id:'clb',t:'sel',l:'영어 또는 불어 (4개 영역 모두)',o:[[v=>[25,25,25][S(v,'teer')],'CLB 9 이상'],[v=>[20,25,25][S(v,'teer')],'CLB 8'],[v=>[15,20,25][S(v,'teer')],'CLB 7'],[v=>[10,15,20][S(v,'teer')],'CLB 6'],[v=>[0,10,15][S(v,'teer')],'CLB 5'],[v=>[0,0,10][S(v,'teer')],'CLB 4'],[0,'CLB 4 미만']]}]],
+ ['④ 학력','최대 25',[
+  {id:'edu',t:'sel',l:'최종 학력',h:'해외 학력은 ECA 필요',o:[[25,'석사 또는 박사'],[20,'학사 (3년 이상)'],[15,'1년 이상 post-secondary (디플로마·트레이드 포함)'],[10,'고등학교 졸업'],[0,'고졸 미만 (자격 미달)']]}]],
+ ['⑤ 정착 의사·가산점','최대 25',[
+  {id:'intent',t:'chk',p:10,l:'정착 의사서 제출 (필수 · 직접 작성)'},
+  {id:'prev',t:'sel',l:'커뮤니티 내 과거 근무·학업',d:0,o:[[0,'없음'],[2,'1년'],[4,'2년'],[6,'3년 이상']]},
+  {id:'fam',t:'chk',p:2,l:'커뮤니티 거주 가까운 가족 (12개월 이상, 시민권자·영주권자)'},
+  {id:'vol',t:'chk',p:2,l:'커뮤니티 봉사활동·전문 네트워크'},
+  {id:'prop',t:'chk',p:2,l:'커뮤니티 내 임차 또는 주택 소유'},
+  {id:'sp',t:'chk',p:3,l:'배우자 커뮤니티 내 6개월 이상 근무·학업'}]]
+ ],
+ calc:(v,P,C)=>{const c=RC[S(v,'com')];const job=Math.min(25,P('sec')+P('occ')),ex=P('exp'),la=P('clb'),ed=P('edu');
+  const bonus=Math.min(15,P('prev')+C('fam')+C('vol')+C('prop')+C('sp')),it=C('intent')+bonus;
+  const secs=[['잡오퍼',job,25],['근무 경력',ex,25],['언어',la,25],['학력',ed,25],['정착 의사·가산점',it,25]];
+  const low=secs.filter(s=>s[1]<10).map(s=>s[0]);
+  return{secs,warn:low.length?[`각 요소가 최소 10점 이상이어야 합니다: ${low.join(', ')}`]:[],
+   notes:[`${c.short}: ${c.cut}`].concat(c.note?[c.note]:[],['가산점 항목은 North Bay·West Kootenay 공개 배점표 기준이며, 커뮤니티별로 다를 수 있음','Steinbach·Altona/Rhineland·Brandon(MB), Moose Jaw(SK)는 선착순, Sault Ste. Marie(ON)는 체크리스트 심사로 점수제 아님','RCIP는 2027년 1월 1일부터 같은 14개 커뮤니티로 정식 프로그램 전환'])}}},
+{id:'ns',draw:[null,null,'노바스코샤는 공개 드로우 결과를 발표하지 않고 후보에게 직접 초청을 보냅니다.'],name:'NS',ko:'노바스코샤',info:1,prog:'점수제 없음 — 우선순위 기반 EOI',
+ src:[['Live in Nova Scotia','https://liveinnovascotia.com/node/43']],
+ body:`<p>노바스코샤는 공개된 점수 배점표가 없습니다. 2026년 2월 18일부터 NSNP가 4개 통합 스트림(Skilled Worker, Nova Scotia Graduate, Nova Scotia Express Entry, Entrepreneur)으로 정리되었고, 모든 신청은 EOI 제출 후 주정부가 노동시장 우선순위에 맞는 후보를 골라 초청하는 방식입니다.</p>
+<h3>확인할 점</h3><ul><li>2026년 우선 분야는 보건, 트레이드 등 특정 산업 중심입니다.</li><li>EOI는 2026년 5월 1일부터 12개월간 유효합니다.</li><li>Express Entry 프로필 보유자에게 주정부가 직접 관심 통지(NOI)를 보내기도 합니다.</li><li>2026년 9월 1일부터 선정 후 신청비(근로자 $1,000)가 부과됩니다.</li></ul>`},
+{id:'nl',draw:['NL EOI 안내 (ITA 업데이트 메뉴)','https://www.gov.nl.ca/immigration/expression-of-interest-model-overview/','회차별 초청 인원 공개, 점수 커트라인 없음'],name:'NL',ko:'뉴펀들랜드 래브라도',info:1,prog:'점수제 없음 — EOI 기반 선발',
+ src:[['Office of Immigration, NL','https://www.gov.nl.ca/immigration/']],
+ body:`<p>뉴펀들랜드 래브라도는 2025년 2월부터 NLPNP와 대서양 이민 프로그램(AIP) 모두 EOI로 시작하지만, 숫자로 순위를 매기는 공개 배점표는 없습니다. 주정부가 직종, 잡오퍼, 지역 수요 등 우선순위에 따라 초청합니다.</p>
+<h3>확인할 점</h3><ul><li>2026년 들어 26회 이상 드로우를 진행했고, 잡오퍼 보유 숙련 근로자 중심입니다.</li><li>TEER 4·5 직종도 Express Entry 없이 지명받을 수 있는 몇 안 되는 주입니다.</li></ul>`},
+{id:'yt',draw:['Yukon Nominee Program','https://yukon.ca/yukon-nominee-program','연 2회 접수 후 초청 결과를 공지로 발표'],name:'YT',ko:'유콘',info:1,prog:'신청자용 공개 배점표 없음 — 고용주 EOI',
+ src:[['Yukon Nominee Program','https://yukon.ca/yukon-nominee-program']],
+ body:`<p>유콘은 고용주가 연 2회 접수 기간에 EOI를 제출하고, 그해 우선순위에 부합하는지에 따라 점수를 매겨 상위 고용주를 초청합니다. 신청자가 직접 계산할 수 있는 배점표는 공개되어 있지 않습니다.</p>
+<h3>2026년 우선순위</h3><ul><li>규제 보건 전문직</li><li>유콘 농촌 지역 고용주</li><li>유콘에서 1년 이상 거주·근무한 외국인 등</li></ul><p>2026년 배정은 282명이며, 2026년 접수는 1월 19~30일과 7월 6~17일이었습니다.</p>`},
+{id:'nu',draw:[null,null,null],name:'NU',ko:'누나부트',info:1,prog:'주정부 이민 프로그램 없음',src:[],
+ body:`<p>누나부트는 자체 주정부 지명 프로그램(PNP)을 운영하지 않습니다. 누나부트로 이주하려면 Express Entry 등 연방 이민 프로그램을 이용해야 합니다.</p><p>퀘벡 역시 별도 선발 제도(PSTQ 등)를 운영하므로 이 계산기에서는 제외했습니다.</p>`}
+];
+
+const $=s=>document.querySelector(s);
+let store={};try{store=JSON.parse(localStorage.getItem('pnpcalc-v1')||'{}')}catch(e){store={}}
+const save=()=>{try{localStorage.setItem('pnpcalc-v1',JSON.stringify(store))}catch(e){}};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+const ORDER=['bc','ab','sk','on','mb','rcip','nbee','nbsw','pei','nt','ns','nl','yt','nu'];
+PROV.sort((a,b)=>ORDER.indexOf(a.id)-ORDER.indexOf(b.id));
+const fieldsOf=p=>p.groups.flatMap(g=>g[2]);
+const OP=(f,v)=>typeof f.o==='function'?f.o(v):f.o;
+const LB=(f,v)=>typeof f.l==='function'?f.l(v):f.l;
+const RV=(p,k,v)=>typeof p[k]==='function'?p[k](v):p[k];
+const defIdx=(f,v)=>{if(f.d!=null)return f.d;let b=0,bp=Infinity;OP(f,v).forEach((o,i)=>{const x=pt(o[0],v);if(x<=bp){bp=x;b=i}});return b};
+const initVals=p=>{const v={};fieldsOf(p).forEach(f=>{v[f.id]=f.t==='sel'?defIdx(f,v):f.t==='chk'?false:''});return v};
+const valsOf=p=>{const base=initVals(p);store[p.id]=Object.assign(base,store[p.id]||{});return store[p.id]};
+
+$('#tabs').innerHTML=PROV.map(p=>`<button role="tab" id="t-${p.id}" data-id="${p.id}" class="${p.info?'info':''}" aria-selected="false"><span>${esc(p.name)}</span><small>${esc(p.ko)}</small></button>`).join('');
+
+let cur=null;
+function show(id){
+ const p=PROV.find(x=>x.id===id)||PROV[0];cur=p;
+ document.querySelectorAll('.tabs button').forEach(b=>b.setAttribute('aria-selected',b.dataset.id===p.id));
+ const tb=document.getElementById('t-'+p.id);if(tb)tb.scrollIntoView({block:'nearest',inline:'nearest'});
+ const v=p.info?{}:valsOf(p);
+ const srcL=RV(p,'src',v)||[],drw=RV(p,'draw',v),MIN=RV(p,'min',v),minText=RV(p,'minText',v);
+ const src=srcL.length?`<p class="src">공식 출처: ${srcL.map(s=>`<a href="${s[1]}" target="_blank" rel="noopener">${esc(s[0])}</a>`).join(' · ')}</p>`:'';
+ const dr=drw&&(drw[0]||drw[2])?`<div class="draw"><h3>선발 결과 보기</h3>${drw[2]?`<p>${esc(drw[2])}</p>`:''}${drw[1]?`<a class="dl" href="${drw[1]}" target="_blank" rel="noopener">${esc(drw[0])} ↗</a>`:''}</div>`:'';
+ if(p.info){$('#main').innerHTML=`<section class="infosec"><div class="phead"><h2>${esc(p.ko)} (${esc(p.name)})</h2><p>${esc(p.prog)}</p></div>${p.body}${dr}${src}</section><aside></aside>`;$('#dock').hidden=true;return}
+ $('#dock').hidden=false;
+ const form=p.groups.map(g=>`<section class="grp"><h3>${esc(g[0])}<span>${esc(g[1])}</span></h3>${g[2].map(f=>{
+  const k='f-'+p.id+'-'+f.id,l=esc(LB(f,v)),h=f.h?`<div class="h">${esc(typeof f.h==='function'?f.h(v):f.h)}</div>`:'';
+  if(f.t==='sel')return`<div class="fld" data-w="${f.id}"><label for="${k}">${l}</label><select id="${k}" data-k="${f.id}">${OP(f,v).map((o,i)=>`<option value="${i}"></option>`).join('')}</select>${h}</div>`;
+  if(f.t==='num')return`<div class="fld" data-w="${f.id}"><label for="${k}">${l}</label><div class="numrow"><input id="${k}" type="number" min="0" step="0.01" inputmode="decimal" placeholder="${esc(f.ph||'')}" data-k="${f.id}"><b data-after="${f.id}"></b></div>${h}</div>`;
+  return`<label class="chk" data-w="${f.id}"><input type="checkbox" id="${k}" data-k="${f.id}"><span>${l}</span><b data-pt="${f.id}"></b></label>`}).join('')}</section>`).join('');
+ $('#main').innerHTML=`<section><div class="phead"><h2>${esc(p.ko)} (${esc(p.name)})</h2><p>${esc(p.prog)}</p>
+  <div class="meta"><span>만점 ${p.max.toLocaleString()}점</span><span>${esc(minText)}</span><span>기준: ${esc(p.date)}</span></div></div>${form}${dr}${src}</section>
+  <aside id="score"><div class="card" aria-live="polite"><p class="lab">예상 점수</p><div class="big"><strong id="tot">0</strong><span>/ ${p.max.toLocaleString()}점</span></div>
+  <div class="meter"><i id="mbar"></i>${MIN?`<em style="left:${MIN/p.max*100}%"></em>`:''}</div>
+  <div class="mlab"><span>0</span>${MIN?`<span>최소 ${MIN}점</span>`:''}<span>${p.max.toLocaleString()}</span></div>
+  <div id="pill"></div><div id="warn"></div><div class="rows" id="rows"></div><div id="sub"></div><ul class="notes" id="notes"></ul>
+  <div class="acts"><button class="btn pri" id="copy" type="button">결과 복사</button><button class="btn" id="reset" type="button">초기화</button></div></div></aside>`;
+ fieldsOf(p).forEach(f=>{const el=$(`[data-k="${f.id}"]`);if(f.t==='sel')el.value=v[f.id];else if(f.t==='chk')el.checked=!!v[f.id];else el.value=v[f.id]});
+ $('#main').oninput=e=>{const k=e.target.dataset.k;if(!k)return;const f=fieldsOf(p).find(x=>x.id===k);
+  v[k]=f.t==='sel'?+e.target.value:f.t==='chk'?e.target.checked:e.target.value;
+  if(f.reset){f.reset.forEach(r=>{const rf=fieldsOf(p).find(x=>x.id===r);v[r]=defIdx(rf,v)});save();show(p.id);const n=$(`[data-k="${k}"]`);if(n)n.focus();return}
+  save();update()};
+ $('#reset').onclick=()=>{store[p.id]=initVals(p);save();show(p.id)};
+ $('#copy').onclick=async e=>{const r=compute(p),M=RV(p,'min',v);const txt=`[${p.ko} ${p.name}] ${p.prog}${p.tag?' · '+p.tag(v):''}\n예상 점수: ${r.total} / ${p.max}점${M?` (최소 ${M}점)`:''}\n`+r.secs.map(s=>`- ${s[0]}: ${s[1]}${s[2]?' / '+s[2]:''}`).join('\n')+(r.sub?`\n${r.sub.t}: ${r.sub.total} / ${r.sub.max}점 (최소 ${r.sub.min}점)`:'')+`\n기준: ${p.date}`;
+  let ok=false;try{await navigator.clipboard.writeText(txt);ok=true}catch(err){try{const ta=document.createElement('textarea');ta.value=txt;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();ok=document.execCommand('copy');ta.remove()}catch(e2){}}e.target.textContent=ok?'복사됨':'복사 불가';setTimeout(()=>e.target.textContent='결과 복사',1600)};
+ update();
+}
+function compute(p){const v=store[p.id];const F={};fieldsOf(p).forEach(f=>F[f.id]=f);
+ const P=k=>{const f=F[k],os=OP(f,v);const o=os[v[k]]||os[0];return pt(o[0],v)};
+ const C=k=>v[k]?pt(F[k].p,v):0;
+ const r=p.calc(v,P,C);r.total=Math.max(0,r.secs.reduce((a,s)=>a+s[1],0));r.warn=r.warn||[];r.notes=r.notes||[];return r}
+function update(){const p=cur,v=store[p.id],MIN=RV(p,'min',v),minText=RV(p,'minText',v);
+ fieldsOf(p).forEach(f=>{const w=$(`[data-w="${f.id}"]`);if(w)w.hidden=f.show?!f.show(v):false;
+  if(f.t==='sel'){const el=$(`[data-k="${f.id}"]`);OP(f,v).forEach((o,i)=>{if(el.options[i])el.options[i].textContent=f.np?o[1]:`${o[1]}  ·  ${pt(o[0],v)}점`})}
+  if(f.t==='chk'){const x=pt(f.p,v);$(`[data-pt="${f.id}"]`).textContent=(x>0?'+':'')+x+'점'}
+  if(f.t==='num'){$(`[data-after="${f.id}"]`).textContent='= '+f.after(v)}});
+ const r=compute(p);
+ $('#tot').textContent=r.total.toLocaleString();$('#mbar').style.width=Math.min(100,r.total/p.max*100)+'%';
+ $('#dockScore').textContent=r.total.toLocaleString();$('#dockMax').textContent='/ '+p.max.toLocaleString()+'점';$('#dockName').textContent=p.ko+' '+p.name;
+ $('#pill').innerHTML=MIN?(r.total>=MIN&&!r.warn.length?`<span class="pill ok">최소 ${MIN}점 충족</span>`:(r.total>=MIN?`<span class="pill no">점수는 충족 · 자격 요건 미충족</span>`:`<span class="pill no">최소 ${MIN}점까지 ${MIN-r.total}점 부족</span>`)):`<span class="pill na">${esc(minText)}</span>`;
+ $('#warn').innerHTML=r.warn.map(w=>`<p class="warn">${esc(w)}</p>`).join('');
+ $('#rows').innerHTML=r.secs.map(s=>{const neg=s[1]<0;const w=neg?Math.min(100,-s[1]/200*100):s[2]?Math.min(100,s[1]/s[2]*100):0;
+  return`<div class="row${neg?' neg':''}"><span>${esc(s[0])}</span><b>${s[1]}${s[2]?' / '+s[2]:''}</b><div class="bar"><i style="width:${w}%"></i></div></div>`}).join('');
+ const sb=r.sub;$('#sub').innerHTML=sb?`<div class="sub"><div class="subh"><span>${esc(sb.t)}</span><b>${sb.total} / ${sb.max}점</b></div>
+  <div class="meter sm"><i style="width:${Math.min(100,sb.total/sb.max*100)}%"></i><em style="left:${sb.min/sb.max*100}%"></em></div>
+  <span class="pill ${sb.ok&&sb.total>=sb.min?'ok':'no'}">${sb.ok?(sb.total>=sb.min?`최소 ${sb.min}점 충족`:`최소 ${sb.min}점까지 ${sb.min-sb.total}점 부족`):esc(sb.bad)}</span>
+  <div class="rows">${sb.rows.map(x=>`<div class="row"><span>${esc(x[0])}</span><b>${x[1]} / ${x[2]}</b><div class="bar"><i style="width:${Math.min(100,x[1]/x[2]*100)}%"></i></div></div>`).join('')}</div></div>`:'';
+ $('#notes').innerHTML=r.notes.map(n=>`<li>${esc(n)}</li>`).join('');
+}
+const go=id=>{show(id);try{history.replaceState(null,'','#'+id)}catch(err){}};
+$('#tabs').onclick=e=>{const b=e.target.closest('button');if(b){go(b.dataset.id)}};
+$('#tabs').onkeydown=e=>{if(!['ArrowLeft','ArrowRight'].includes(e.key))return;const i=PROV.indexOf(cur)+(e.key==='ArrowRight'?1:-1);const n=PROV[(i+PROV.length)%PROV.length];go(n.id);document.getElementById('t-'+n.id).focus()};
+$('#dock').onclick=()=>{const s=$('#score');if(s)s.scrollIntoView({behavior:'smooth'})};
+const route=()=>show((location.hash||'').slice(1)||'bc');
+route();
+}
+</script>
+</body>
+</html>
+'''
+    components.html(PNP_CALC_HTML, height=1600, scrolling=True)
