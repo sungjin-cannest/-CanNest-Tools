@@ -5279,7 +5279,7 @@ elif app_mode == MENU_6:
                "확인해야 할 내용을 정리해 드립니다. 학생비자 기간 근무시간(Public Policy 적용기간), WP 소지자 학업, "
                "학교(DLI) 변경, 졸업 후 근무 규정도 날짜 기준으로 함께 확인합니다.")
     with st.expander("📏 자동 판정에 쓰는 신분 규정 (날짜 기준)"):
-        st.dataframe(XC_RULES_GUIDE, hide_index=True, **_WIDE)
+        st.markdown(xc_md_table(["구분", "기간", "기준"], [[r["구분"], r["기간"], r["기준"]] for r in XC_RULES_GUIDE]))
         st.caption("🟦 Public Policy 적용기간 = 해당 기간이라 허용되지만 요건 확인 필요 · ❌ 확인 필요 = 기준 밖 · "
                    "✅ 기준 충족. 공지가 바뀌면 코드의 XC_SP_WORK_RULES 등 표만 고치면 됩니다.")
 
@@ -5296,11 +5296,17 @@ elif app_mode == MENU_6:
     st.caption("※ 구형 .doc 파일은 Word에서 .docx 또는 PDF로 저장 후 올려주세요.")
 
     has_xc = st.session_state.xc_result is not None
-    if st.button("🔁 다시 확인하기" if has_xc else "🔍 서류 정보 일치 확인 시작",
-                 type="secondary" if has_xc else "primary", **_WIDE):
+    clicked = st.button("🔁 다시 확인하기" if has_xc else "🔍 서류 정보 일치 확인 시작",
+                        type="secondary" if has_xc else "primary", **_WIDE)
+    # [수정] 결과 화면 전체를 한 칸(placeholder)에 그림 → 다시 확인할 때 통째로 지우고 새로 그림
+    # (이전 결과 일부가 남아 카드가 겹쳐 보이고 아래로 스크롤이 안 되던 문제)
+    result_area = st.empty()
+    if clicked:
+        result_area.empty()
         if not xc_files or len(xc_files) < 2:
             st.warning("비교할 서류를 2개 이상 올려주세요.")
         else:
+            st.session_state.xc_result = None
             with st.spinner("서류에서 정보를 읽고 서로 비교하는 중입니다..."):
                 try:
                     data, warns = xc_run(xc_files)
@@ -5312,12 +5318,14 @@ elif app_mode == MENU_6:
                         client = next((d.get("person_name") for d in data.get("documents") or [] if d.get("person_name")), "")
                         st.session_state.xc_result = {"alerts": alerts, "oks": oks, "table": table, "rows": rows,
                                                       "warns": warns, "client": client}
+                        st.session_state.xc_run_id = str(uuid.uuid4())[:8]
                         st.rerun()
                 except Exception as e:
                     st.error(f"서류 분석 중 오류가 발생했습니다: {e}")
 
     res = st.session_state.xc_result
     if res:
+      with result_area.container():
         for w in res["warns"]:
             st.warning(w)
         groups = res["alerts"]
@@ -5325,10 +5333,8 @@ elif app_mode == MENU_6:
         yels = [g for g in groups if g["level"] == "yellow"]
         st.markdown("---")
         st.subheader("확인해야 할 내용")
-        m1, m2, m3 = st.columns(3)
-        m1.metric("🔴 불일치", f"{len(reds)}건")
-        m2.metric("🟡 확인 필요", f"{len(yels)}건")
-        m3.metric("✅ 일치", f"{len(res['oks'])}건")
+        # [수정] 숫자 카드(metric) 대신 한 줄 글자로 — 가볍고 화면이 겹치지 않음
+        st.markdown(f"**🔴 불일치 {len(reds)}건 · 🟡 확인 필요 {len(yels)}건 · ✅ 일치 {len(res['oks'])}건**")
         run = st.session_state.get("gemini_last_run")
         if run:
             st.caption(f"AI 분석: {run['model']} · {run['seconds']}초")
@@ -5337,27 +5343,25 @@ elif app_mode == MENU_6:
             st.success("서류끼리 다른 부분을 찾지 못했습니다.")
         for n, g in enumerate(groups, 1):
             icon = "🔴" if g["level"] == "red" else "🟡"
-            try:
-                box = st.container(border=True)
-            except TypeError:
-                box = st.container()
-            with box:
-                st.markdown(f"#### {icon} {n}. {g['title']}")
-                st.markdown(xc_md_table(g["columns"], g["rows"]))
-                for note in g["notes"]:
-                    (st.warning if note.startswith("🟡") else st.caption)(note)
-                if g["checks"]:
-                    st.markdown("**확인할 것**\n" + "\n".join(f"- {c}" for c in g["checks"]))
+            body = f"#### {icon} {n}. {g['title']}\n\n" + xc_md_table(g["columns"], g["rows"])
+            notes_txt = "".join(f"\n> {note}\n" for note in g["notes"])
+            checks_txt = ("\n**확인할 것**\n\n" + "\n".join(f"- {c}" for c in g["checks"])) if g["checks"] else ""
+            # 카드 하나 = 글 하나 (여러 조각으로 나누지 않아 다시 그릴 때 어긋나지 않음)
+            st.markdown(body + notes_txt + checks_txt + "\n\n---")
         if res["oks"]:
             st.success("✅ 일치: " + " · ".join(res["oks"]))
 
+        # [수정] 표 위젯(st.dataframe) 대신 일반 표 — 펼친 칸 높이 계산 오류로 스크롤이 막히는 문제 방지
         with st.expander("📋 근무 이력 서류별 비교표"):
             if res["table"]:
-                st.dataframe(res["table"], hide_index=True, **_WIDE)
+                cols = list(dict.fromkeys(k for r in res["table"] for k in r))
+                st.markdown(xc_md_table(cols, [[r.get(c, "") for c in cols] for r in res["table"]]))
             else:
                 st.write("근무 이력이 없습니다.")
         with st.expander("📄 서류별로 읽은 정보"):
-            st.dataframe(res["rows"], hide_index=True, **_WIDE)
+            if res["rows"]:
+                cols = list(res["rows"][0].keys())
+                st.markdown(xc_md_table(cols, [[r.get(c, "") for c in cols] for r in res["rows"]]))
 
         st.markdown("**📝 정리본 (복사해서 CRM·메일에 붙여넣기)**")
         summary = xc_summary_text(res["alerts"], res["oks"], res.get("client", ""))
