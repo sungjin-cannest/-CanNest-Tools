@@ -2695,7 +2695,8 @@ def files_signature(files):
 XC_DOC_TYPES_KO = {
     "questionnaire": "질문지", "resume": "이력서", "employment_letter": "재직/경력증명서",
     "job_offer": "Job Offer", "work_permit": "워크퍼밋", "study_permit": "학생비자",
-    "visitor_record": "Visitor Record", "passport": "여권", "lmia": "LMIA", "other": "기타 서류",
+    "visitor_record": "Visitor Record", "passport": "여권", "lmia": "LMIA",
+    "school_letter": "학교 서류", "submission_letter": "접수 확인서", "other": "기타 서류",
 }
 
 XC_PROMPT = """
@@ -2708,7 +2709,7 @@ Return ONLY this JSON:
  "documents": [
   {
    "file": "<exact FILE NAME from the header>",
-   "doc_type": "questionnaire | resume | employment_letter | job_offer | work_permit | study_permit | visitor_record | passport | lmia | other",
+   "doc_type": "questionnaire | resume | employment_letter | job_offer | work_permit | study_permit | visitor_record | passport | lmia | school_letter | submission_letter | other",
    "person_name": "<full name of the person this document is about, as written>",
    "dob": "YYYY-MM-DD or null",
    "passport_no": "<as written or null>",
@@ -2729,8 +2730,26 @@ Return ONLY this JSON:
       "job_title": "<as written>",
       "job_title_standard": "<standard English occupation name: expand abbreviations (ECE -> Early Childhood Educator, IT -> Infant Toddler), drop seniority words (Main/Lead/Senior/Head/Assistant) when it is the same occupation>",
       "location": "<city/address as written>",
+      "country": "<country of the workplace if written or clearly implied by the city, else null>",
+      "employment_type": "full-time | part-time | null (only if written or clearly stated)",
+      "hours_per_week": <number of hours per week if written, else null>,
+      "on_campus": true if the employer is the school the person was studying at (on-campus job), false if clearly off-campus, null if unknown,
       "start_raw": "<exactly as written>", "start": "YYYY-MM-DD or YYYY-MM or null",
       "end_raw": "<exactly as written>", "end": "YYYY-MM-DD or YYYY-MM or 'present' or null"}
+   ],
+   "studies": [
+     {"school": "<school name as written>", "dli_no": "<DLI number if written, else null>",
+      "program": "<program / field as written>", "level": "<certificate / diploma / bachelor / language course etc.>",
+      "country": "<country of the school if written or clearly implied, else null>", "location": "<city as written>",
+      "enrollment": "full-time | part-time | null",
+      "program_length_months": <length of the program in months if written or clearly stated (e.g. '2-year diploma' = 24), else null>,
+      "status": "completed | withdrawn | ongoing | null",
+      "start_raw": "<exactly as written>", "start": "YYYY-MM-DD or YYYY-MM or null",
+      "end_raw": "<exactly as written>", "end": "YYYY-MM-DD or YYYY-MM or 'present' or null"}
+   ],
+   "applications": [
+     {"app_type": "Work Permit | PGWP | Study Permit | Visitor Record | ...",
+      "received_raw": "<date the application was received / submitted, exactly as written>", "received": "YYYY-MM-DD or null"}
    ]
   }
  ],
@@ -2749,6 +2768,15 @@ RULES:
    Do NOT include jobs of family members (spouse, parents) from a questionnaire.
 3. "permit": only for an actual permit document (IMM 1442 etc.). For other documents that merely state permit details
    (e.g. a questionnaire saying 'current work permit valid until ...'), use "permits_mentioned".
+   In "permits_mentioned" list EVERY past and current permit of the main person stated in the document
+   (e.g. a status / visa history table in a questionnaire), each with its own dates.
+3-1. "studies": every school / program of the main person (questionnaire education table, resume, LOA, enrolment or
+   completion letter, transcript). Do NOT invent study dates from a study permit's validity dates.
+   status: 'completed' if graduated / completed, 'withdrawn' if the person stopped or left the program, 'ongoing' if still studying.
+3-2. "applications": permit applications whose RECEIVED / SUBMITTED date is written (IMM 5988 submission confirmation,
+   acknowledgement of receipt, a questionnaire saying 'applied for PGWP on ...'). Do not list approved permits here.
+3-3. "employment_type" / "hours_per_week": copy only what is written (e.g. 'Full-time', 'Part-time', '20 hrs/week',
+   '주 40시간'). Never guess.
 4. "companies": group the different spellings/names that refer to the SAME company across all documents
    (legal name vs operating/trade name, abbreviations, 'Ltd.' vs 'Limited').
    - status "confirmed" ONLY if a document itself shows the link (e.g. '12345 Ltd. dba CanNest', 'operating as',
@@ -2921,6 +2949,557 @@ def _xc_city_tokens(loc):
     toks = {t for t in re.findall(r"[a-z가-힣]+", s) if len(t) > 2 and t not in _XC_PLACE_STOP}
     return toks
 
+# ------------------------------------------
+# 5-3b. [메뉴 6] 날짜별 신분 규정 — 공지 내용(날짜·시간)이 바뀌면 이 표만 고치면 됨
+# ------------------------------------------
+_D = datetime.date
+_ONE = datetime.timedelta(days=1)
+XC_FAR_PAST, XC_FAR_FUTURE = _D(1900, 1, 1), _D(2100, 12, 31)
+
+# SP 소지자 Off-campus 근무 (학기 중): (시작, 끝, 주당 한도 — None이면 시간 제한 없음, 이름, 확인할 조건)
+XC_SP_WORK_RULES = [
+    (XC_FAR_PAST, _D(2022, 11, 14), 20, "학기 중 주 20시간 (기존 기준)", None),
+    (_D(2022, 11, 15), _D(2023, 12, 31), None, "Public Policy 적용기간 (1차)",
+     "2022.10.07 이전 SP 접수 · DLI 풀타임 재학 · 2023.12.31까지 캐나다 거주 또는 입국"),
+    (_D(2024, 1, 1), _D(2024, 4, 30), None, "Public Policy 적용기간 (2차 연장)",
+     "2023.12.07 이전 SP 접수 · DLI 풀타임 재학 · 2024.04.30까지 캐나다 거주 또는 입국"),
+    (_D(2024, 5, 1), _D(2024, 11, 7), 20, "학기 중 주 20시간", None),
+    (_D(2024, 11, 8), XC_FAR_FUTURE, 24, "학기 중 주 24시간", None),
+]
+# WP 소지자 SP 없이 학업 (Public Policy, 현재 만료): (시작, 끝, 확인할 조건)
+XC_WP_STUDY_PP = (_D(2023, 6, 27), _D(2026, 6, 27),
+                  "WP 신규 또는 연장 신청이 2023.06.07 이전에 접수됐는지 (Maintained status 포함)")
+XC_WP_STUDY_SHORT_MONTHS = 6        # 그 외 기간: 6개월 이하 과정만 SP 없이 가능
+XC_DLI_NEW_SP_FROM = _D(2024, 11, 8)  # 이날 이후 다른 DLI로 옮기면 새 SP 필요
+XC_PROGRAM_GAP_DAYS = 150            # 학업 종료 후 150일 이내 새 프로그램 → 그 사이 풀타임 가능
+XC_WITHDRAW_DAYS = 90                # 학업 중단 후 90일 이내 다른 퍼밋 신청, 지나면 Restoration
+XC_POSTGRAD_MIN_MONTHS = 8           # 졸업 후 WP 대기 중 근무: 8개월 이상 풀타임 과정
+
+# 화면에 보여줄 기준표 (위 숫자와 같은 내용)
+XC_RULES_GUIDE = [
+    {"구분": "SP Off-campus 근무", "기간": "~ 2022.11.14", "기준": "학기 중 주 20시간 (공지 이전 기존 기준)"},
+    {"구분": "SP Off-campus 근무", "기간": "2022.11.15 ~ 2023.12.31",
+     "기준": "풀타임 가능 (Public Policy 1차) — 2022.10.07 이전 SP 접수 + DLI 풀타임 + 2023.12.31까지 캐나다 거주/입국"},
+    {"구분": "SP Off-campus 근무", "기간": "2024.01.01 ~ 2024.04.30",
+     "기준": "풀타임 가능 (2차 연장) — 2023.12.07 이전 SP 접수 + DLI 풀타임 + 2024.04.30까지 캐나다 거주/입국"},
+    {"구분": "SP Off-campus 근무", "기간": "2024.05.01 ~ 2024.11.07", "기준": "학기 중 최대 주 20시간"},
+    {"구분": "SP Off-campus 근무", "기간": "2024.11.08 ~ 현재", "기준": "학기 중 최대 주 24시간"},
+    {"구분": "WP 소지자 학업", "기간": "2023.06.27 ~ 2026.06.27 (만료)",
+     "기준": "과정 길이 무관 SP 없이 학업 — 2023.06.07 이전 WP 신규/연장 접수자 (Maintained 포함)"},
+    {"구분": "WP 소지자 학업", "기간": "그 외 (2026.09.04 ~ 현재)", "기준": "6개월 이하 과정만 SP 없이 가능, 6개월 초과는 SP 필수"},
+    {"구분": "학교(DLI) 변경", "기간": "2024.11.08 ~ 현재", "기준": "다른 DLI로 옮기면 새 SP 필수 (이전엔 IRCC 계정에서 DLI 번호만 변경)"},
+    {"구분": "SP 신분 유지", "기간": "-", "기준": "SP 만료일이 남아 있어도 Completion date 기준 신분 만료"},
+    {"구분": "프로그램 변경·중단", "기간": "-",
+     "기준": "학업 종료 후 150일 이내 새 프로그램 시작 → 그 전까지 풀타임 가능 · 중단 → 90일 이내 다른 퍼밋 신청, 지나면 Restoration"},
+    {"구분": "졸업 후 WP 대기 중 근무", "기간": "-",
+     "기준": "① 신청 시점 유효한 SP ② 프로그램 완료 ③ DLI 8개월 이상 풀타임 과정 ④ 재학 중 Off-campus 규정 준수 → 모두 충족 시 결과 전까지 풀타임"},
+]
+
+def _xc_num(v):
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    m = re.search(r"\d+(?:\.\d+)?", str(v))
+    return float(m.group()) if m else None
+
+def _xc_month_end(d):
+    nxt = _D(d.year + (d.month == 12), d.month % 12 + 1, 1)
+    return nxt - _ONE
+
+def _xc_start_date(p):
+    if not p or p.get("invalid") or not p.get("date"):
+        return None
+    return p["date"]
+
+def _xc_end_date(p, default=None):
+    """종료일 → 날짜. 월만 적혔으면 그 달 말일, 연도만이면 12월 31일, 재직중/재학중이면 default"""
+    if not p:
+        return None
+    if p.get("present"):
+        return default
+    if p.get("invalid") or not p.get("date"):
+        return None
+    d = p["date"]
+    if p.get("prec") == "year":
+        return _D(d.year, 12, 31)
+    if p.get("prec") == "month":
+        return _xc_month_end(d)
+    return d
+
+def _iv_norm(ivs):
+    out = []
+    for a, b in sorted(x for x in ivs if x and x[0] <= x[1]):
+        if out and a <= out[-1][1] + _ONE:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+def _iv_and(A, B):
+    out = []
+    for a1, b1 in _iv_norm(A):
+        for a2, b2 in _iv_norm(B):
+            a, b = max(a1, a2), min(b1, b2)
+            if a <= b:
+                out.append((a, b))
+    return _iv_norm(out)
+
+def _iv_sub(A, B):
+    res = _iv_norm(A)
+    for a2, b2 in _iv_norm(B):
+        nxt = []
+        for a1, b1 in res:
+            if b2 < a1 or a2 > b1:
+                nxt.append((a1, b1))
+                continue
+            if a1 < a2:
+                nxt.append((a1, a2 - _ONE))
+            if b2 < b1:
+                nxt.append((b2 + _ONE, b1))
+        res = nxt
+    return res
+
+def _iv_days(A):
+    return sum((b - a).days + 1 for a, b in _iv_norm(A))
+
+def _xc_d(d):
+    return f"{d.year}.{d.month:02d}.{d.day:02d}"
+
+def _xc_iv(iv, today):
+    a, b = iv
+    return f"{_xc_d(a)} ~ " + ("현재" if b >= today else _xc_d(b))
+
+def xc_permit_class(t):
+    """퍼밋 종류 → 'study' | 'work' | 'coop' | 'visitor' | None"""
+    t = (t or "").lower()
+    if re.search(r"co-?op", t):
+        return "coop"
+    if re.search(r"study|student|\bsp\b|학생|학업|스터디", t):
+        return "study"
+    if re.search(r"work|pgwp|\bowp\b|bowp|lmia|\biec\b|working\s*holiday|\bwp\b|워크|취업|워홀", t):
+        return "work"
+    if re.search(r"visitor|\bvr\b|\btrv\b|방문", t):
+        return "visitor"
+    return None
+
+_XC_CA_RE = re.compile(r"canada|캐나다|british\s*columbia|\bb\.?c\.?\b|ontario|alberta|manitoba|saskatchewan|quebec|"
+                       r"nova\s*scotia|new\s*brunswick|newfoundland|yukon|vancouver|burnaby|surrey|richmond|coquitlam|"
+                       r"langley|toronto|mississauga|calgary|edmonton|victoria|kelowna|nanaimo|winnipeg|ottawa|montreal|"
+                       r"halifax|regina|saskatoon|\b[a-z]\d[a-z]\s?\d[a-z]\d\b", re.I)
+_XC_NONCA_RE = re.compile(r"korea|대한민국|한국|서울|seoul|busan|부산|incheon|인천|경기|대구|대전|광주|울산|japan|일본|"
+                          r"china|중국|philippines|vietnam|united\s*states|\busa\b", re.I)
+
+def xc_in_canada(country, location):
+    """True / False / None(모름)"""
+    c = (country or "").strip()
+    if c:
+        return bool(re.search(r"canada|캐나다", c, re.I))
+    loc = location or ""
+    if _XC_CA_RE.search(loc):
+        return True
+    if _XC_NONCA_RE.search(loc):
+        return False
+    return None
+
+def xc_status_timeline(docs, permits, today):
+    """
+    퍼밋(실물 + 다른 서류에 적힌 것) + 신청 기록 → 체류 신분 기간.
+    반환: (기간 목록, 신청 목록, 졸업 후 WP 대기 기간 목록)
+    """
+    def short(d):
+        return XC_DOC_TYPES_KO.get(d.get("doc_type"), "서류")
+    ents = []
+
+    def add(cls, vf, vt, src, ptype):
+        a, b = _xc_start_date(vf), _xc_end_date(vt)
+        if cls is None or a is None or b is None or b < a:
+            return
+        for e in ents:  # 같은 퍼밋이 여러 서류에 적힌 경우 하나로 (한 달 이내 차이)
+            if e["cls"] == cls and abs((e["from"] - a).days) <= 31 and abs((e["to"] - b).days) <= 31:
+                if src not in e["src"]:
+                    e["src"].append(src)
+                return
+        ents.append({"cls": cls, "from": a, "to": b, "src": [src], "type": ptype or "", "maintained": False})
+
+    for pm in permits:  # 실물 퍼밋 먼저 (날짜가 가장 정확)
+        add(xc_permit_class(pm["p"].get("permit_type")), pm["vf"], pm["vt"], short(pm["doc"]), pm["p"].get("permit_type"))
+    for d in docs:
+        for m in d.get("permits_mentioned") or []:
+            add(xc_permit_class(m.get("permit_type")), xc_parse_date(m.get("valid_from"), m.get("valid_from_raw")),
+                xc_parse_date(m.get("valid_to"), m.get("valid_to_raw")), short(d), m.get("permit_type"))
+
+    apps = []
+    for d in docs:
+        for a in d.get("applications") or []:
+            dt = _xc_start_date(xc_parse_date(a.get("received"), a.get("received_raw")))
+            cls = xc_permit_class(a.get("app_type"))
+            if dt and cls and not any(x["cls"] == cls and abs((x["date"] - dt).days) <= 3 for x in apps):
+                apps.append({"cls": cls, "date": dt, "type": a.get("app_type") or "", "src": short(d)})
+    apps.sort(key=lambda x: x["date"])
+
+    base = list(ents)
+    postgrad = []
+    for ap in apps:
+        holding = [e for e in base if e["from"] <= ap["date"] <= e["to"]]
+        same = [e for e in holding if e["cls"] == ap["cls"]]
+        later = [e["from"] for e in base if e["cls"] == ap["cls"] and e["from"] > ap["date"]]
+        stop = (min(later) - _ONE) if later else today
+        if same:  # 같은 종류 연장 신청 → 결과 전까지 Maintained status
+            end_cur = max(e["to"] for e in same)
+            if stop > end_cur:
+                ents.append({"cls": ap["cls"], "from": end_cur + _ONE, "to": stop, "src": [ap["src"]],
+                             "type": f"{ap['type']} (Maintained status)", "maintained": True})
+        elif ap["cls"] == "work":
+            sps = [e for e in holding if e["cls"] == "study"]
+            if sps:  # SP 유효할 때 WP(PGWP 등) 신청 → 졸업 후 대기 기간
+                postgrad.append({"from": ap["date"], "to": max(stop, ap["date"]), "app": ap,
+                                 "sp": max(sps, key=lambda e: e["to"])})
+    return ents, apps, postgrad
+
+def xc_collect_studies(docs, today):
+    """서류마다 적힌 학업 기록 → 학교·시작일 기준으로 합침"""
+    out = []
+    for d in docs:
+        src = XC_DOC_TYPES_KO.get(d.get("doc_type"), "서류")
+        for s in d.get("studies") or []:
+            sp = xc_parse_date(s.get("start"), s.get("start_raw"))
+            ep = xc_parse_date(s.get("end"), s.get("end_raw"))
+            status = (s.get("status") or "").lower().strip()
+            if ep.get("present"):
+                status = status or "ongoing"
+            a = _xc_start_date(sp)
+            if a is None:
+                continue
+            b = _xc_end_date(ep, today)
+            if b is None and status == "ongoing":
+                b = today
+            months = _xc_num(s.get("program_length_months"))
+            rec = {"school": s.get("school") or "?", "program": s.get("program") or "", "key": xc_company_key(s.get("school")),
+                   "dli": re.sub(r"\W", "", (s.get("dli_no") or "").upper()), "from": a, "to": b, "status": status,
+                   "enroll": (s.get("enrollment") or "").lower(), "months": months,
+                   "canada": xc_in_canada(s.get("country"), " ".join(x for x in (s.get("location"), s.get("school")) if x)),
+                   "src": [src]}
+            dup = next((x for x in out if x["key"] and x["key"] == rec["key"] and abs((x["from"] - a).days) <= 45), None)
+            if dup:
+                for k in ("to", "status", "enroll", "months", "dli", "program"):
+                    if not dup[k] and rec[k]:
+                        dup[k] = rec[k]
+                if dup["canada"] is None:
+                    dup["canada"] = rec["canada"]
+                if src not in dup["src"]:
+                    dup["src"].append(src)
+                continue
+            out.append(rec)
+    for s in out:
+        if s["months"] is None and s["to"] and s["status"] == "completed":
+            s["months_est"] = round(((s["to"] - s["from"]).days + 1) / 30.44)
+    return sorted(out, key=lambda x: x["from"])
+
+def _xc_level(rows):
+    txt = " ".join(str(c) for r in rows for c in r)
+    if "❌" in txt:
+        return "red"
+    if "🟦" in txt or "⚠️" in txt:
+        return "yellow"
+    return None
+
+def xc_status_checks(docs, clusters, permits, today):
+    """
+    날짜별 신분 규정 확인.
+    - 학생비자(SP)만 있던 기간의 캐나다 근무: Public Policy 기간이면 '🟦 Public Policy 적용기간', 아니면 주당 시간 한도로 판단
+    - WP 소지자 SP 없이 학업 · 학교(DLI) 변경 시 새 SP · 완료/중단 후 신분 · 졸업 후 WP 대기 중 근무
+    반환: (groups, oks)
+    """
+    groups, oks = [], []
+    ents, apps, postgrad = xc_status_timeline(docs, permits, today)
+    studies_all = xc_collect_studies(docs, today)
+    studies = [s for s in studies_all if s["canada"] is not False]
+    W = [(e["from"], e["to"]) for e in ents if e["cls"] == "work"]
+    S = [(e["from"], e["to"]) for e in ents if e["cls"] == "study"]
+    C = [(e["from"], e["to"]) for e in ents if e["cls"] == "coop"]
+    PG = [(p["from"], p["to"]) for p in postgrad]
+    dated_studies = [s for s in studies if s["to"]]
+    study_iv = _iv_norm([(s["from"], s["to"]) for s in dated_studies])
+
+    def study_ending(d):
+        c = [s for s in dated_studies if s["to"] == d]
+        return c[0] if c else None
+
+    # ===== A. 학생비자(SP) 기간 중 근무 =====
+    rows, checks, notes, kinds = [], [], [], []
+    pp_used, over_hours, unknown_hours, pg_rows, unknown_country = [], False, False, False, False
+    job_rows = []  # (회사 순서, 시작일, 행) → 회사별 날짜순으로 정렬
+    for c in clusters:
+        its = c["items"]
+        flags = [xc_in_canada(x.get("country"), x["location"]) for x in its]
+        if flags and all(f is False for f in flags):
+            continue  # 해외 근무
+        spans = []
+        for x in its:
+            dd = x["docdate"]["date"] if x.get("docdate") and x["docdate"].get("date") else None
+            dflt = min(today, _xc_month_end(dd)) if dd else today  # '재직중'은 그 서류 작성 시점까지
+            a, b = _xc_start_date(x["s"]), _xc_end_date(x["e"], dflt)
+            if a and b and a <= b:
+                spans.append((a, b))
+        if not spans:
+            continue
+        job = (min(a for a, _ in spans), max(b for _, b in spans))
+        comp = next((x["employer"] for x in its if x["employer"]), "?")
+        hours_l = [x["hours"] for x in its if x.get("hours") is not None]
+        hours = max(hours_l) if hours_l else None
+        ftype = "full" if any("full" in x.get("ftype", "") or "풀" in x.get("ftype", "") for x in its) else \
+                ("part" if any("part" in x.get("ftype", "") or "파트" in x.get("ftype", "") for x in its) else None)
+        desc = {"full": "풀타임", "part": "파트타임"}.get(ftype, "형태 미확인") + (f" · 주 {hours:g}시간" if hours is not None else "")
+        order = len(job_rows)
+
+        def put(iv, basis, verdict, _c=comp, _d=desc, _o=order):
+            job_rows.append((_o, iv[0], [_c, _xc_iv(iv, today), _d, basis, verdict]))
+
+        cov = _iv_sub(_iv_and([job], S + PG + C), W)  # WP(Maintained 포함)가 있던 기간은 제외
+        if not cov:
+            continue
+        if not any(f is True for f in flags):
+            unknown_country = True
+        if any(x.get("on_campus") for x in its):
+            for iv in cov:
+                put(iv, "교내(On-campus) 근무", "✅ 시간 제한 없음")
+            continue
+
+        def over(lim):
+            return (hours > lim) if hours is not None else (ftype == "full")
+
+        pg_part = _iv_and(cov, PG)
+        rest = _iv_sub(cov, PG)
+        for iv in pg_part:
+            put(iv, "졸업 후 WP 결과 대기", "🟦 아래 요건 4가지 충족 시 풀타임 가능")
+            pg_rows = True
+        for iv in _iv_and(rest, C):
+            put(iv, "Co-op 퍼밋", "⚠️ 과정에 포함된 실습(Co-op) 근무인지 확인")
+        rest = _iv_sub(rest, C)
+
+        if study_iv:
+            in_study = _iv_and(rest, study_iv)
+            for iv in _iv_and(rest, [(XC_FAR_PAST, study_iv[0][0] - _ONE)]):
+                put(iv, "학업 시작 전",
+                             "❌ 확인 필요 — 프로그램 시작 전에는 Off-campus 근무 불가")
+                kinds.append("학업 시작 전 근무")
+            for (a1, b1), (a2, b2) in zip(study_iv, study_iv[1:]):
+                gap = (a2 - b1).days - 1
+                prev = study_ending(b1)
+                for iv in _iv_and(rest, [(b1 + _ONE, a2 - _ONE)]):
+                    if prev and prev["status"] == "withdrawn":
+                        put(iv, "학업 중단 후",
+                                     f"❌ 확인 필요 — 중단 후 {XC_WITHDRAW_DAYS}일 이내 다른 퍼밋 신청 / Restoration 여부")
+                        kinds.append("학업 중단 후 근무")
+                    elif gap <= XC_PROGRAM_GAP_DAYS:
+                        put(iv, f"프로그램 사이 공백 {gap}일",
+                                     f"✅ {XC_PROGRAM_GAP_DAYS}일 이내 다음 프로그램 시작 — 풀타임 가능")
+                    else:
+                        put(iv, f"프로그램 사이 공백 {gap}일",
+                                     f"❌ 확인 필요 — {XC_PROGRAM_GAP_DAYS}일 초과 공백 중 근무")
+                        kinds.append("프로그램 사이 150일 초과")
+            last_end = study_iv[-1][1]
+            prev = study_ending(last_end)
+            for iv in _iv_and(rest, [(last_end + _ONE, XC_FAR_FUTURE)]):
+                if prev and prev["status"] == "withdrawn":
+                    put(iv, "학업 중단 후",
+                                 f"❌ 확인 필요 — 중단 후 {XC_WITHDRAW_DAYS}일 이내 다른 퍼밋 신청 / Restoration 여부")
+                    kinds.append("학업 중단 후 근무")
+                else:
+                    put(iv, f"학업 완료({_xc_d(last_end)}) 후",
+                                 "❌ 확인 필요 — Completion date 기준 신분 만료 (WP 신청 기록 없음)")
+                    kinds.append("학업 완료 후 근무")
+        else:
+            in_study = rest
+
+        for ra, rb, lim, name, cond in XC_SP_WORK_RULES:
+            for iv in _iv_and(in_study, [(ra, rb)]):
+                if lim is None:
+                    if hours is not None and hours <= 20:
+                        verdict = "✅ 기준 충족"
+                    else:
+                        verdict = "🟦 Public Policy 적용기간" + ("" if ftype == "full" or hours is not None else " (풀타임이었다면 적용)")
+                        if name not in pp_used:
+                            pp_used.append(name)
+                else:
+                    if over(lim):
+                        verdict = f"❌ 확인 필요 — 학기 중 주 {lim}시간 초과"
+                        over_hours = True
+                    elif hours is None:
+                        verdict = f"⚠️ 주당 근무시간 확인 (학기 중 {lim}시간 이하인지)"
+                        unknown_hours = True
+                    else:
+                        verdict = "✅ 기준 충족"
+                put(iv, name, verdict)
+
+    rows = [r for _, _, r in sorted(job_rows, key=lambda t: (t[0], t[1]))]
+    if rows:
+        lv = _xc_level(rows)
+        for name in pp_used:
+            cond = next(r[4] for r in XC_SP_WORK_RULES if r[3] == name)
+            checks.append(f"{name} 요건 확인 — {cond}")
+        if over_hours:
+            kinds.insert(0, "주당 시간 초과 의심")
+            checks.append("초과로 표시된 구간이 정규 방학(Scheduled break) 기간이었는지, 실제 주당 근무시간 확인 (LOE·페이스텁·T4)")
+        if unknown_hours:
+            checks.append("주당 근무시간이 서류에 없음 — LOE·페이스텁으로 학기 중 한도 이하였는지 확인")
+        if pp_used:
+            kinds.append("Public Policy 적용기간")
+        if pg_rows:
+            kinds.append("졸업 후 WP 대기 중 근무")
+            for p in postgrad:
+                ap, sp = p["app"], p["sp"]
+                done = [s for s in dated_studies if s["status"] == "completed" and s["to"] <= ap["date"]]
+                last = max(done, key=lambda s: s["to"]) if done else None
+                m = (last.get("months") or last.get("months_est")) if last else None
+                c1 = f"✅ SP 만료 {_xc_d(sp['to'])}" if ap["date"] <= sp["to"] else "❌ 신청 시 SP 만료"
+                c2 = f"✅ {_xc_d(last['to'])} 완료" if last else "⚠️ 완료일 확인"
+                if m is None:
+                    c3 = "⚠️ 과정 길이·풀타임 여부 확인"
+                else:
+                    c3 = (f"✅ {m:g}개월" if m >= XC_POSTGRAD_MIN_MONTHS else f"❌ {m:g}개월 ({XC_POSTGRAD_MIN_MONTHS}개월 미만)") + \
+                         ("" if "full" in (last.get("enroll") or "") else " · 풀타임 여부 확인")
+                c4 = "⚠️ 재학 중 근무시간 초과 의심 구간 있음" if over_hours else "✅ 확인된 범위에서 문제 없음"
+                checks.append(f"졸업 후 근무 요건 ({ap['type'] or 'WP'} {_xc_d(ap['date'])} 신청): ① 신청 시점 유효한 SP {c1} · "
+                              f"② 프로그램 완료 {c2} · ③ DLI {XC_POSTGRAD_MIN_MONTHS}개월 이상 풀타임 과정 {c3} · ④ 재학 중 Off-campus 규정 준수 {c4}")
+        if "학업 완료 후 근무" in kinds:
+            checks.append("학업 완료 후 근무 — WP(PGWP 등) 신청 접수일 확인 (Submission Confirmation Letter), 신청 전 근무였다면 무단 근무 가능성")
+        if "학업 시작 전 근무" in kinds:
+            checks.append("프로그램 시작일 확인 — Off-campus 근무는 학업 시작 후부터 가능")
+        notes.append("SP만 있고 WP(Maintained 포함)가 없던 기간의 캐나다 근무만 비교했습니다. 판정은 '학기 중' 기준이며 정규 방학 중에는 풀타임 가능합니다.")
+        if not study_iv:
+            notes.append("🟡 학업 기간 정보가 없어 SP 기간 전체를 재학 중으로 보고 판단했습니다. 재학·졸업 날짜를 확인해 주세요.")
+        if unknown_country:
+            notes.append("🟡 근무 국가가 적혀 있지 않은 근무도 캐나다 근무로 보고 비교했습니다.")
+        if lv:
+            ku = list(dict.fromkeys(kinds))
+            groups.append({"level": lv, "title": "학생비자(SP) 기간 중 근무" + (f": {', '.join(ku)}" if ku else ": 근무시간 확인"),
+                           "columns": ["회사", "근무 구간", "근무 형태", "적용 기준", "판정"], "rows": rows,
+                           "checks": list(dict.fromkeys(checks)), "notes": notes})
+        else:
+            oks.append("SP 기간 근무시간")
+
+    # ===== B. WP 소지자 SP 없이 학업 =====
+    if ents:
+        pa, pb, pcond = XC_WP_STUDY_PP
+        rows, checks, kinds, pp_hit, beyond, unknown_len = [], [], [], False, False, False
+        for s in dated_studies:
+            iv = (s["from"], s["to"])
+            unc = _iv_sub([iv], S)
+            if _iv_days(unc) <= 31:
+                continue  # SP로 덮임 (한 달 이내 차이는 무시)
+            months = s.get("months") or s.get("months_est")
+            short_prog = months is not None and months <= XC_WP_STUDY_SHORT_MONTHS
+            name = s["school"] + (f" · {s['program']}" if s["program"] else "") + (f" ({months:g}개월)" if months else "")
+            period = _xc_iv(iv, today)
+            pieces, study_pp = [], False
+            for piece in _iv_and(unc, W):
+                for a, b, kind in ((XC_FAR_PAST, pa - _ONE, "gen"), (pa, pb, "pp"), (pb + _ONE, XC_FAR_FUTURE, "gen")):
+                    for x in _iv_and([piece], [(a, b)]):
+                        if short_prog:
+                            verdict = f"✅ {XC_WP_STUDY_SHORT_MONTHS}개월 이하 과정 — SP 불필요"
+                        elif kind == "pp":
+                            verdict = "🟦 Public Policy 적용기간 (WP 소지자 SP 없이 학업)"
+                            pp_hit = study_pp = True
+                        else:
+                            verdict = f"❌ 확인 필요 — {XC_WP_STUDY_SHORT_MONTHS}개월 초과 과정은 SP 필요" + \
+                                      (" (과정 길이 미확인)" if months is None else "")
+                            unknown_len = unknown_len or months is None
+                            if study_pp and x[0] > pb:
+                                beyond = True
+                            kinds.append("SP 없이 학업")
+                        if pieces and pieces[-1][2] == verdict and pieces[-1][1] + _ONE >= x[0]:
+                            pieces[-1] = (pieces[-1][0], x[1], verdict)
+                        else:
+                            pieces.append((x[0], x[1], verdict))
+            for x0, x1, verdict in pieces:
+                rows.append([name, period, _xc_iv((x0, x1), today), "워크퍼밋", verdict])
+            for piece in _iv_sub(unc, W):
+                rows.append([name, period, _xc_iv(piece, today), "확인된 퍼밋 없음", "⚠️ 학업 기간 체류 신분 확인"])
+                kinds.append("학업 기간 퍼밋 미확인")
+        if rows:
+            if pp_hit:
+                kinds.insert(0, "Public Policy 적용기간")
+                checks.append(f"Public Policy 요건 확인 — {pcond}")
+            if beyond:
+                checks.append(f"{_xc_d(pb)} 이후 계속 수강한 부분은 SP 필요 여부 확인")
+            if unknown_len:
+                checks.append(f"과정 길이({XC_WP_STUDY_SHORT_MONTHS}개월 이하인지) 확인 — LOA·재학증명서")
+            if any("퍼밋 없음" in r[3] for r in rows):
+                checks.append("학업 기간에 해당하는 퍼밋 서류가 빠졌는지 확인")
+            lv = _xc_level(rows)
+            if lv:
+                groups.append({"level": lv, "title": "SP 없이 학업한 기간: " + ", ".join(dict.fromkeys(kinds or ["확인 필요"])),
+                               "columns": ["학교·과정", "학업 기간", "해당 구간", "보유 퍼밋", "판정"], "rows": rows,
+                               "checks": checks, "notes": ["캐나다 학업 중 SP로 덮이지 않은 기간만 표시했습니다."]})
+            else:
+                oks.append("WP 소지자 학업 기준")
+
+    # ===== C. 학교(DLI) 변경 시 새 SP =====
+    rows = []
+    for prev, nxt in zip(studies, studies[1:]):
+        if prev["dli"] and nxt["dli"]:
+            if prev["dli"] == nxt["dli"]:
+                continue
+        elif prev["key"] == nxt["key"]:
+            continue
+        if not _iv_and([(nxt["from"], nxt["from"])], S):
+            continue  # 새 학교 시작 때 SP 소지자가 아님
+        if nxt["from"] >= XC_DLI_NEW_SP_FROM:
+            new_sp = [e for e in ents if e["cls"] == "study" and not e["maintained"]
+                      and prev["from"] + datetime.timedelta(days=30) < e["from"] <= nxt["from"] + datetime.timedelta(days=60)]
+            verdict = (f"✅ 새 SP 확인 ({_xc_d(new_sp[0]['from'])} ~ {_xc_d(new_sp[0]['to'])})" if new_sp
+                       else "❌ 확인 필요 — 2024.11.08 이후 DLI 변경: 새 SP 발급 여부")
+        else:
+            verdict = "✅ 당시 기준 (2024.11.08 이전) — IRCC 계정에서 DLI 변경으로 가능"
+        rows.append([prev["school"], nxt["school"], _xc_d(nxt["from"]), verdict])
+    if rows:
+        if _xc_level(rows):
+            groups.append({"level": _xc_level(rows), "title": "학교(DLI) 변경: 새 SP 확인 필요",
+                           "columns": ["이전 학교", "새 학교", "새 학교 시작", "판정"], "rows": rows,
+                           "checks": ["새 학교 기준으로 발급된 SP(IMM 1442)가 있는지 확인 — 없으면 학업 자격 문제"],
+                           "notes": []})
+        else:
+            oks.append("학교(DLI) 변경")
+
+    # ===== D. 학업 완료·중단 후 신분 =====
+    rows, checks = [], []
+    for s in dated_studies:
+        if s["to"] >= today:
+            continue
+        sps = [e for e in ents if e["cls"] == "study" and e["from"] <= s["to"] <= e["to"]]
+        if not sps:
+            continue
+        sp_to = max(e["to"] for e in sps)
+        nexts = [e["from"] for e in ents if e["from"] > s["to"]] + [a["date"] for a in apps if a["date"] >= s["to"] - datetime.timedelta(days=60)] + \
+                [x["from"] for x in studies if x["from"] > s["to"]]
+        first = min(nexts) if nexts else None
+        name = s["school"] + (f" · {s['program']}" if s["program"] else "")
+        if s["status"] == "withdrawn":
+            if first and (first - s["to"]).days <= XC_WITHDRAW_DAYS:
+                v = f"✅ {XC_WITHDRAW_DAYS}일 이내 다음 신분 ({_xc_d(first)})"
+            else:
+                v = f"❌ 확인 필요 — 중단 후 {XC_WITHDRAW_DAYS}일 이내 다른 퍼밋 신청 기록 없음 (Restoration 필요 여부)"
+                checks.append(f"{name}: 중단일 {_xc_d(s['to'])} 이후 다른 퍼밋 신청 또는 Restoration 여부 확인")
+            rows.append([name, _xc_iv((s["from"], s["to"]), today), "중단", _xc_d(sp_to), v])
+        elif s["status"] == "completed" and sp_to > s["to"]:
+            if first:
+                v = f"✅ 완료 후 다음 신분·신청 확인 ({_xc_d(first)})"
+            else:
+                v = f"⚠️ SP 만료일({_xc_d(sp_to)})이 남아 있어도 완료일 기준 신분 만료 — 이후 체류 신분 확인"
+                checks.append(f"{name}: 완료일 {_xc_d(s['to'])} 이후 체류 신분(WP 신청·Visitor Record 등) 확인")
+            rows.append([name, _xc_iv((s["from"], s["to"]), today), "완료", _xc_d(sp_to), v])
+    if rows:
+        lv = _xc_level(rows)
+        if lv:
+            groups.append({"level": lv, "title": "학업 완료·중단 후 신분 확인",
+                           "columns": ["학교·과정", "학업 기간", "상태", "SP 만료", "판정"], "rows": rows,
+                           "checks": checks, "notes": ["SP 신분은 서류상 만료일이 아니라 Completion date 기준으로 끝납니다."]})
+        else:
+            oks.append("학업 완료·중단 후 신분")
+    return groups, oks
+
 def xc_analyze(data, today=None):
     """
     AI 추출 결과 → 주제별로 묶은 확인 사항.
@@ -2988,6 +3567,10 @@ def xc_analyze(data, today=None):
                          "title_std": j.get("job_title_standard") or j.get("job_title") or "",
                          "docdate": xc_doc_date(d),
                          "location": j.get("location") or "",
+                         "country": j.get("country") or "",
+                         "ftype": (j.get("employment_type") or "").lower(),
+                         "hours": _xc_num(j.get("hours_per_week")),
+                         "on_campus": j.get("on_campus") is True,
                          "s": xc_parse_date(j.get("start"), j.get("start_raw")),
                          "e": xc_parse_date(j.get("end"), j.get("end_raw"))})
 
@@ -3313,9 +3896,15 @@ def xc_analyze(data, today=None):
                                  (["다른 사람 서류가 섞였는지 확인"] if any(f == "person_name" for f, _, _ in bad_fields) else []),
                        "notes": []})
 
+    # ---- 5. 날짜별 신분 규정 (SP 근무시간·WP 소지자 학업·학교 변경·완료/중단 후 신분) ----
+    s_groups, s_oks = xc_status_checks(docs, clusters, permits, today)
+    groups += s_groups
+    oks += s_oks
+
     groups.sort(key=lambda g: 0 if g["level"] == "red" else 1)
     doc_rows = [{"서류": label(d), "이름": d.get("person_name") or "", "생년월일": d.get("dob") or "",
                  "여권번호": d.get("passport_no") or "", "근무 기록 수": len(d.get("jobs") or []),
+                 "학업 기록 수": len(d.get("studies") or []), "신청 기록 수": len(d.get("applications") or []),
                  "퍼밋": (f"{d['permit'].get('permit_type','')} · {'클로즈' if d['permit'].get('is_closed') else ('오픈' if d['permit'].get('is_closed') is False else '?')}"
                           f" · {d['permit'].get('employer') or ''} · {d['permit'].get('valid_from_raw') or ''} ~ {d['permit'].get('valid_to_raw') or ''}")
                          if d.get("permit") else ""} for d in docs]
@@ -4687,7 +5276,12 @@ elif app_mode == MENU_5:
 elif app_mode == MENU_6:
     st.title(MENU_6)
     st.caption("질문지·이력서·재직/경력증명서·퍼밋·여권 등을 한 번에 올리면, 서류끼리 정보가 맞는지 확인해서 "
-               "확인해야 할 내용을 정리해 드립니다.")
+               "확인해야 할 내용을 정리해 드립니다. 학생비자 기간 근무시간(Public Policy 적용기간), WP 소지자 학업, "
+               "학교(DLI) 변경, 졸업 후 근무 규정도 날짜 기준으로 함께 확인합니다.")
+    with st.expander("📏 자동 판정에 쓰는 신분 규정 (날짜 기준)"):
+        st.dataframe(XC_RULES_GUIDE, hide_index=True, **_WIDE)
+        st.caption("🟦 Public Policy 적용기간 = 해당 기간이라 허용되지만 요건 확인 필요 · ❌ 확인 필요 = 기준 밖 · "
+                   "✅ 기준 충족. 공지가 바뀌면 코드의 XC_SP_WORK_RULES 등 표만 고치면 됩니다.")
 
     if "xc_uploader_key" not in st.session_state:
         st.session_state.xc_uploader_key = str(uuid.uuid4())
