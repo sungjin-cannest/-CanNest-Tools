@@ -62,13 +62,51 @@ def _get_pixmap_low_memory(self, *args, **kwargs):
 
 fitz.Page.get_pixmap = _get_pixmap_low_memory
 
+# [수정] 메모리 한도 초과(앱 멈춤) 방지 — 파이썬이 다 쓴 메모리를 서버에 돌려주지 않고 계속 쥐고 있어서
+# 작업을 할수록 사용량이 쌓이다가 한도를 넘었음.
+#  - 큰 덩어리(1MB 이상: 사진·PDF 페이지)는 다 쓰면 바로 서버에 반납되도록 설정
+#  - 동시 작업용 메모리 구역 수를 2개로 제한 (구역마다 메모리가 따로 쌓이는 문제)
+#  - 큰 작업이 끝날 때마다 남은 빈 메모리를 서버에 반납 (malloc_trim)
+import ctypes
+
+@st.cache_resource(show_spinner=False)
+def _get_libc():
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        libc.mallopt(-8, 2)            # M_ARENA_MAX = 2
+        libc.mallopt(-3, 1024 * 1024)  # M_MMAP_THRESHOLD = 1MB (고정)
+        return libc
+    except Exception:
+        return None
+
+_LIBC = _get_libc()
+
 def free_memory():
-    """큰 작업이 끝난 뒤 PDF 캐시와 파이썬 메모리 정리"""
+    """큰 작업이 끝난 뒤 PDF 캐시와 파이썬 메모리 정리 + 빈 메모리를 서버에 반납"""
     try:
         fitz.TOOLS.store_shrink(100)
     except Exception:
         pass
     gc.collect()
+    if _LIBC is not None:
+        try:
+            _LIBC.malloc_trim(0)
+        except Exception:
+            pass
+
+def open_image_small(file_bytes, max_dim):
+    """
+    [수정] 사진을 처음부터 작게 읽기 — 휴대폰 사진(HEIC 4800만 화소 등)을 원본 크기로 펼친 뒤
+    회전·변환할 때마다 복사본이 생겨 사진 1장에 수백 MB를 썼음.
+    먼저 줄이고(JPEG는 작은 크기로 바로 읽음) 그다음 회전·색 변환.
+    """
+    img = Image.open(io.BytesIO(file_bytes))
+    if max(img.size) > max_dim:
+        img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+    img = ImageOps.exif_transpose(img)
+    if img.mode != "RGB":
+        img = img.convert("RGB")
+    return img
 
 LOCAL_TZ = ZoneInfo("America/Vancouver")
 
@@ -384,10 +422,7 @@ def process_uploaded_file_to_image(file_obj):
     img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
     doc.close()
   else:
-    img = Image.open(io.BytesIO(file_bytes))
-    img = ImageOps.exif_transpose(img)
-    if img.mode != "RGB":
-      img = img.convert("RGB")
+    img = open_image_small(file_bytes, 1800)
 
   max_dim = max(img.width, img.height)
   if max_dim > 1800:
@@ -600,7 +635,7 @@ def batch_process_client_files(client_files):
     mime = f.type if f.type else "application/pdf"
     return prepare_document_for_gemini(f.getvalue(), mime, f.name)
 
-  with ThreadPoolExecutor(max_workers=4) as executor:
+  with ThreadPoolExecutor(max_workers=2) as executor:  # [수정] 4→2: 동시에 펼치는 PDF 수를 줄여 순간 메모리 절반
     results = list(executor.map(worker, client_files))
 
   flat_contents = []
@@ -959,10 +994,7 @@ def process_and_compress_file(
   is_jpeg = target_filename.lower().endswith((".jpg", ".jpeg"))
 
   if is_jpeg:
-    img = Image.open(io.BytesIO(file_bytes))
-    img = ImageOps.exif_transpose(img)
-    if img.mode != "RGB":
-      img = img.convert("RGB")
+    img = open_image_small(file_bytes, 2000)
 
     max_dim = max(img.width, img.height)
     if max_dim > 2000:
@@ -1050,10 +1082,7 @@ def process_and_compress_file(
     else:
       target_dpi = 150
       quality = 70
-      img = Image.open(io.BytesIO(file_bytes))
-      img = ImageOps.exif_transpose(img)
-      if img.mode != "RGB":
-        img = img.convert("RGB")
+      img = open_image_small(file_bytes, 1800)
 
       max_dim = max(img.width, img.height)
       if max_dim > 1800:
@@ -1458,13 +1487,7 @@ def qa_read_word_document_text(file_bytes, file_name=""):
 
 def image_bytes_to_jpeg_part(file_bytes, max_dim=2000):
     """[수정] HEIC/PNG 등 이미지를 Gemini가 확실히 읽는 JPEG로 변환 (EXIF 회전 보정)."""
-    img = Image.open(io.BytesIO(file_bytes))
-    img = ImageOps.exif_transpose(img)
-    if img.mode != "RGB":
-        img = img.convert("RGB")
-    if max(img.size) > max_dim:
-        ratio = max_dim / float(max(img.size))
-        img = img.resize((int(img.width * ratio), int(img.height * ratio)), Image.Resampling.LANCZOS)
+    img = open_image_small(file_bytes, max_dim)
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=85)
     return {"mime_type": "image/jpeg", "data": buf.getvalue()}
@@ -2240,7 +2263,7 @@ def qa_batch_process_client_files(files, owner=None):
     def worker(f):
         label = f"{owner} | {f.name}" if owner else f.name
         return qa_prepare_document_for_gemini(f.getvalue(), f.type, label)
-    with ThreadPoolExecutor(max_workers=4) as executor:
+    with ThreadPoolExecutor(max_workers=2) as executor:  # [수정] 4→2: 동시에 펼치는 PDF 수를 줄여 순간 메모리 절반
         results = list(executor.map(worker, files))
     flat, warnings = [], []
     for parts, warn in results:
@@ -3967,6 +3990,10 @@ st.sidebar.caption("원하시는 업무 도구를 선택하세요")
 for _m in ALL_MENUS:
     if st.sidebar.button(_m, key=f"menu_btn_{_m}", **_WIDE,
                          type="primary" if st.session_state.app_mode == _m else "secondary"):
+        if _m != st.session_state.app_mode:
+            # [수정] 다른 메뉴로 가면 메뉴 4의 변환 결과 파일(용량 큼)을 메모리에서 비움
+            st.session_state.analysis_results = None
+            free_memory()
         st.session_state.app_mode = _m
         st.rerun()
 app_mode = st.session_state.app_mode
@@ -4019,6 +4046,7 @@ if app_mode == MENU_1:
       extracted = extract_imm5476_info(
           process_uploaded_file_to_image(client_file)
       )
+      free_memory()
       if extracted:
         st.session_state.extracted_5476 = extracted
         st.success("정보 추출이 완료되었습니다.")
@@ -4154,6 +4182,8 @@ elif app_mode == MENU_2:
           "여권 정보를 분석 중입니다. 잠시만 기다려 주세요..."
       ):
         res = extract_all_passports_batch(has_non_acc, images)
+        del images
+        free_memory()
         if res:
           st.session_state.consent_non_acc = (
               res.get("non_accompanying_parent", {}) or {}
@@ -4371,6 +4401,7 @@ elif app_mode == MENU_3:
           " 기다려 주세요..."
       ):
         res = extract_case_prep_info(tmpl_bytes, client_prep_files)
+        free_memory()
         if res:
           st.session_state.prep_result = res
           st.success("서류 정보 정리가 완료되었습니다.")
@@ -4586,21 +4617,11 @@ elif app_mode == MENU_4:
         else:
           if page_counter > CRM_MAX_PAGES:
             continue
-          img = Image.open(io.BytesIO(file_bytes))
-          img = ImageOps.exif_transpose(img)
-          if img.mode != "RGB":
-            img = img.convert("RGB")
-
-          preview = img.copy()
-          max_dim = max(preview.width, preview.height)
-          if max_dim > prev_max_dim:
-            ratio = float(prev_max_dim) / float(max_dim)
-            preview = preview.resize(
-                (int(preview.width * ratio), int(preview.height * ratio)),
-                Image.Resampling.LANCZOS,
-            )
+          # [수정] 원본 크기로 펼치고 복사본까지 만들던 것을 → 처음부터 미리보기 크기로 읽음
+          preview = open_image_small(file_bytes, prev_max_dim)
           buf = io.BytesIO()
           preview.save(buf, format="JPEG", quality=prev_quality)
+          del preview
 
           global_pages.append({
               "global_idx": page_counter,
@@ -4738,6 +4759,7 @@ elif app_mode == MENU_4:
       try:
         _t0 = time.time()
         response = safe_generate_content(contents, thinking=CRM_THINKING_LEVEL)
+        del contents  # [수정] AI에 보낸 미리보기 묶음은 더 필요 없음 → 바로 정리
         st.session_state["crm_ai_seconds"] = round(time.time() - _t0, 1)
         clean_text = (
             response.text.strip().replace("```json", "").replace("```", "")
@@ -4965,10 +4987,9 @@ elif app_mode == MENU_4:
                   new_doc[-1].set_rotation((new_doc[-1].rotation + rot) % 360)
                 src_doc.close()
               else:
-                img = Image.open(io.BytesIO(p_data["file_bytes"]))
-                img = ImageOps.exif_transpose(img)
-                if img.mode != "RGB":
-                  img = img.convert("RGB")
+                # [수정] 사진을 원본 크기(최대 8000px)로 PDF에 넣던 것을 긴 변 2400px로 줄여서 넣음.
+                # 페이지 크기도 150dpi 기준으로 → 뒤의 압축 단계에서 사진이 다시 커지지(확대되지) 않음
+                img = open_image_small(p_data["file_bytes"], 2400)
 
                 if rot != 0:
                   img = img.rotate(-rot, expand=True)
@@ -4976,9 +4997,10 @@ elif app_mode == MENU_4:
                 img_buf = io.BytesIO()
                 img.save(img_buf, format="JPEG", quality=92)
                 pdf_page = new_doc.new_page(
-                    width=img.width, height=img.height
+                    width=img.width * 72.0 / 150, height=img.height * 72.0 / 150
                 )
                 pdf_page.insert_image(pdf_page.rect, stream=img_buf.getvalue())
+                del img, img_buf
 
             merged_pdf_bytes_io = io.BytesIO()
             new_doc.save(merged_pdf_bytes_io, deflate=True)
@@ -5000,8 +5022,7 @@ elif app_mode == MENU_4:
                 )
                 src_doc.close()
               else:
-                img = Image.open(io.BytesIO(p_data["file_bytes"]))
-                img = ImageOps.exif_transpose(img)
+                img = open_image_small(p_data["file_bytes"], 2000)
 
               try:
                 rot = int(rotations.get(str(p_data["global_idx"]), 0))
@@ -5072,8 +5093,11 @@ elif app_mode == MENU_4:
       for r in results:
         r["final_name"] = ensure_extension(r["suggested_filename"], r["mime"])
       del global_pages
-      free_memory()
       st.session_state.analysis_results = results
+      # [수정] 분석이 끝난 원본 업로드 파일은 서버 메모리에서 비움 (결과 파일은 아래에 그대로 남음)
+      # — 원본 + 결과를 둘 다 들고 있어서 직원 여러 명이 쓰면 메모리가 금방 찼음
+      st.session_state.uploader_key = str(uuid.uuid4())
+      free_memory()
       st.session_state.crm_run_id = str(uuid.uuid4())[:8]  # 새 분석마다 파일명 입력칸 초기화
 
   if st.session_state.analysis_results:
